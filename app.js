@@ -272,8 +272,33 @@ function ready() {
   $("rematch").disabled = false;
   $("me").textContent = "You are Player 1 (top / blue).";
   $("metronome").onclick = () => metronome(1, true);
+  $("metronome2").onclick = () => metronome(2, true);
   $("rematch").onclick = () => rematch("Player 1");
+  setupBothPlayers();
   startPeerHost();
+}
+
+// "Control both players": the host gets a P2 button + keyboard shortcuts (handy when streaming the tab)
+function setupBothPlayers() {
+  const both = $("both");
+  $("both-row").hidden = false;
+  both.checked = localStorage.getItem("mimeDittosBoth") === "1";
+  const apply = () => {
+    $("metronome2").hidden = !both.checked;
+    $("metronome2").disabled = false;
+    $("keys").hidden = !both.checked;
+    $("metronome").textContent = both.checked ? "P1 METRONOME" : "METRONOME";
+    $("me").textContent = both.checked ? "You control both players." : "You are Player 1 (top / blue).";
+    localStorage.setItem("mimeDittosBoth", both.checked ? "1" : "0");
+  };
+  both.onchange = apply;
+  apply();
+  document.addEventListener("keydown", e => {
+    if (!both.checked || e.repeat || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
+    if (e.key === "1") { metronome(1, true); e.preventDefault(); }
+    else if (e.key === "2") { metronome(2, true); e.preventDefault(); }
+    else if (e.key === "r" || e.key === "R") { rematch("Player 1"); e.preventDefault(); }
+  });
 }
 
 const lastPress = { 1: 0, 2: 0 };
@@ -281,7 +306,7 @@ async function metronome(player, fromHere) {
   const now = performance.now();
   if (now - lastPress[player] < 2500) return;          // ignore double taps
   lastPress[player] = now;
-  if (fromHere) { $("metronome").disabled = true; setTimeout(() => { $("metronome").disabled = false; }, 2500); }
+  if (fromHere) { const b = $(player === 1 ? "metronome" : "metronome2"); b.disabled = true; setTimeout(() => { b.disabled = false; }, 2500); }
   log(`metronome P${player}`);
   await press(player, "A", 10);                          // BATTLE
   await waitFrames(30);
@@ -295,6 +320,25 @@ async function rematch(who) {
   log("rematch by " + who);
   setStatus($("conn"), `Rematch! (${who})`, "ok");
   send({ type: "event", text: `Rematch! (${who})` });
+}
+
+// video from the game canvas + audio from the game's master output. The audio nodes are kept referenced for the
+// whole session (EmulatorJS's own capture let them be garbage-collected, and guests went silent after ~1 minute).
+let audioTap = null;
+function captureStream() {
+  const out = new MediaStream(emu().canvas.captureStream(30).getVideoTracks());
+  try {
+    const C = emu().Module.AL && emu().Module.AL.currentCtx;
+    if (C && !audioTap) {
+      const dest = C.audioCtx.createMediaStreamDestination();
+      const from = C.gain || Object.values(C.sources)[0].gain;
+      from.connect(dest);
+      audioTap = { dest, from };
+      window.__mimeAudioTap = audioTap;
+    }
+    if (audioTap) audioTap.dest.stream.getAudioTracks().forEach(t => out.addTrack(t));
+  } catch (e) { log("audio capture failed: " + e); }
+  return out;
 }
 
 function send(msg) { if (guestConn && guestConn.open) guestConn.send(msg); }
@@ -317,7 +361,8 @@ function startPeerHost() {
     conn.on("open", () => {
       setStatus($("conn"), "Player 2 joined! 🎉", "ok");
       log("guest joined " + conn.peer);
-      const stream = emu().collectScreenRecordingMediaTracks(emu().canvas, 30);
+      const stream = captureStream();
+      window.lastStream = stream;
       log("stream tracks: " + stream.getTracks().map(t => t.kind).join(","));
       mediaCall = peer.call(conn.peer, stream);
     });
@@ -342,6 +387,17 @@ function guestInit() {
     $("remote").hidden = false;
     showOverlay("Connecting to Player 1…");
     $("me").textContent = "You are Player 2 (bottom / green).";
+    // phones only allow sound started from a tap: unlock an AudioContext now and play the battle audio through it
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = AC ? new AC() : null;
+    let soundGain = null, soundOn = true;
+    if (audioCtx) audioCtx.resume().catch(() => {});
+    $("sound").onclick = () => {
+      if (audioCtx && audioCtx.state !== "running") { audioCtx.resume().catch(() => {}); soundOn = true; }
+      else soundOn = !soundOn;
+      if (soundGain) soundGain.gain.value = soundOn ? 1 : 0;
+      $("sound").textContent = soundOn ? "🔊 Sound: on" : "🔇 Sound: off";
+    };
     peer = new Peer({ debug: 1 });
     let conn = null;
     peer.on("open", () => {
@@ -357,8 +413,18 @@ function guestInit() {
       call.answer();
       call.on("stream", stream => {
         const v = $("remote");
-        v.srcObject = stream;
-        v.play().catch(() => {});
+        if (v.srcObject !== stream) {         // PeerJS fires "stream" once per track
+          v.muted = true;                     // picture only; sound goes through audioCtx (always allowed to autoplay muted)
+          v.srcObject = stream;
+          v.play().catch(e => log("video play failed: " + e));
+        }
+        if (audioCtx && !soundGain && stream.getAudioTracks().length) {
+          soundGain = audioCtx.createGain();
+          audioCtx.createMediaStreamSource(stream).connect(soundGain).connect(audioCtx.destination);
+          if (audioCtx.state !== "running") audioCtx.resume().catch(() => {});
+          $("sound").hidden = false;
+          log("guest audio via AudioContext, state=" + audioCtx.state);
+        } else if (!audioCtx && stream.getAudioTracks().length) { v.muted = false; }   // very old browsers only
         hideOverlay();
         $("metronome").disabled = false; $("rematch").disabled = false;
       });
@@ -400,6 +466,26 @@ if (DEV) {
         else if (c === "start") { $("start").click(); }
         else if (c === "join") { $("join").click(); }
         else if (c === "click") { $(a[0]).click(); }
+        else if (c === "key") { document.dispatchEvent(new KeyboardEvent("keydown", { key: a[0], bubbles: true })); }
+        else if (c === "audiolevel") {
+          let track = null, label = "";
+          if (a[0] === "local") {
+            const C = emu().Module.AL.currentCtx; const an = C.audioCtx.createAnalyser(); (C.gain || Object.values(C.sources)[0].gain).connect(an);
+            const buf = new Float32Array(an.fftSize); let peak = 0;
+            for (let i = 0; i < 20; i++) { await sleep(100); an.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
+            log(`local audio peak ${peak.toFixed(4)} ctx=${C.audioCtx.state} sources=${Object.keys(C.sources).length}`);
+          } else {
+            const st = joinId ? $("remote").srcObject : window.lastStream; const tr = st ? st.getAudioTracks() : [];
+            if (!tr.length) log("no audio track");
+            else {
+              const ctx = new AudioContext(); await ctx.resume(); const an = ctx.createAnalyser(); ctx.createMediaStreamSource(new MediaStream([tr[0]])).connect(an);
+              const buf = new Float32Array(an.fftSize); let peak = 0;
+              for (let i = 0; i < 20; i++) { await sleep(100); an.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
+              log(`stream audio peak ${peak.toFixed(4)} ctx=${ctx.state} enabled=${tr[0].enabled} muted=${tr[0].muted} state=${tr[0].readyState} videoMuted=${joinId ? $("remote").muted : "-"}`);
+              ctx.close();
+            }
+          }
+        }
         log("cmd done " + c);
       } catch (e) { log("cmd error " + c + ": " + e); }
     }
