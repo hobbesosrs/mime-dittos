@@ -14,9 +14,12 @@ Mr. Mime vs. Mr. Mime, Metronome only, in real Pokémon Stadium, right in the br
    up with the guides, and your face appears on your Mime in battle (and in its portrait next to the HP bar). If a Mime
    uses **Transform**, it copies the other player's face until the next match. The editor has tips for taking a photo
    that works well at the game's tiny 64×64 size.
-   **Privacy:** the photo never leaves your device. Only the 64×64 face is used: the host's goes into their own game,
-   and Player 2's is sent straight to the host's browser over the same peer-to-peer link as the button presses. Nothing
-   is uploaded to this site. The face is remembered in that browser until you press "Forget my face".
+   Mr. Mime's head is recoloured to match your skin (or a colour you pick from the photo, any colour, or his own pink),
+   and you can reopen the editor to adjust your face without choosing the photo again.
+   **Privacy:** photos never leave your device. Photos you use are saved only in that browser (so you can adjust or
+   reuse them) and can be deleted from the editor at any time. Only the 64×64 face and head colour are used: the host's
+   go into their own game, and Player 2's are sent straight to the host's browser over the same peer-to-peer link as the
+   button presses. Nothing is uploaded to this site.
 
 No game files are included in this repository or sent to Player 2 (they only receive a video stream).
 

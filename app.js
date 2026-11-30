@@ -173,8 +173,8 @@ function fetchShippedState() {
 // ---------- snapshot cache (IndexedDB) ----------
 function db() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open("mime-dittos", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("states");
+    const r = indexedDB.open("mime-dittos", 2);        // v2 adds "photos" (Become Mr. Mime: saved only on this device)
+    r.onupgradeneeded = () => { for (const s of ["states", "photos"]) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, s === "photos" ? { keyPath: "id" } : undefined); };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
@@ -689,39 +689,52 @@ function renderHistory(view = historyView()) {
 // Measured 2026-11-30 (US 1.0): Mr. Mime's face is two 64x32 RGBA16 textures, the eyes (upper face, 6 expression
 // frames) and the mouth + cheeks (lower face, 5 frames), 0x1000 bytes per frame, all 11 frames in one block. Each
 // Mime model (one per player) lists them in a table of 11 entries [00020040 00200800 <frame address>]: mouth frames
-// 0-4, then eye frames 5-10. The live models show up after each load; an older, half-overwritten table from the
-// rental menu also sits in memory, so a table only counts while its pictures are exactly the game's own face (or ours).
+// 0-4, then eye frames 5-10. The entry just before them [00020004 00040010 <address>] is a 4x4 texture of solid pink
+// that colours the rest of the HEAD only (arms and legs use other textures). The live models show up after each load;
+// an older, half-overwritten table from the rental menu also sits in memory, so a table only counts while its pictures
+// are exactly the game's own face (or ours).
 // A face is 64x64: its top half goes into every eye frame, its bottom half into every mouth frame (no blinking).
-const FACE_N = 11, FACE_WORDS = FACE_N * 1024, FACE_PX = 64 * 64;
-const MIME_PINK = [255, 197, 197];        // Mr. Mime's skin around the face pictures (soft edges blend into it)
+// The head texture gets the face's head colour (matched to the photo's skin by default), and the face's soft edges
+// blend into that same colour.
+const FACE_N = 11, FACE_WORDS = FACE_N * 1024, FACE_PX = 64 * 64, HEAD_WORDS = 8;
+const MIME_PINK = [255, 197, 197];        // Mr. Mime's own skin colour
 const TRANSFORM_ID = 144;
-const faceSrc = { mine: null, p2local: null, guest: null };   // 64x64 RGBA8 pictures (Uint8Array, 16384 bytes)
+// a face = { rgba: Uint8Array(64*64*4) with a soft-edge mask in alpha, head: [r, g, b] }
+const faceSrc = { mine: null, p2local: null, guest: null };
+const faceMeta = { mine: null, p2local: null };   // { photo: id in the photo library, place: editor settings }
 let guestHere = false;                    // host: a Player 2 is connected (their own face, or none, is used)
 const faceLook = { 1: 1, 2: 2 };          // whose face each Mime shows (TRANSFORM copies its target's)
-let faceTabs = null;                      // { 1: block address, 2: block address } for the current load
-let faceOrig = null;                      // the game's own face words (memory only, for "back to normal")
-const facePainted = { 1: null, 2: null }; // words we last wrote into each Mime
-const faceShown = { 1: null, 2: null };   // picture each Mime should show now (null = the game's own face)
+let faceTabs = null;                      // { 1: {tab, at, head}, 2: … } word indexes for the current load
+let faceOrig = null, headOrig = null;     // the game's own face and head words (memory only, for "back to normal")
+const facePainted = { 1: null, 2: null }; // what we last wrote into each Mime: { words, head }
+const faceShown = { 1: null, 2: null };   // what each Mime should show now (null = the game's own face)
 let faceF = -1, faceMiss = 0;
 
 function faceOf(p) { return p === 1 ? faceSrc.mine : guestHere ? faceSrc.guest : faceSrc.p2local; }
 function ram32() { const H = emu().Module.HEAPU8; return new Uint32Array(H.buffer, H.byteOffset + ramBase, 0x200000); }
-function encodeFace(rgba) {               // 64x64 RGBA8 -> the 11 frames as big-endian words of RGBA16 pixels
-  const px = new Uint16Array(FACE_PX);
+const rgba16 = c => ((c[0] >> 3) << 11) | ((c[1] >> 3) << 6) | ((c[2] >> 3) << 1) | 1;
+function encodeFace(src) {                // -> { words: the 11 frames as big-endian RGBA16 words, head: 8 words }
+  const px = new Uint16Array(FACE_PX), rgba = src.rgba, hc = src.head;
   for (let i = 0; i < FACE_PX; i++) {
-    const a = rgba[4 * i + 3] / 255, c = k => Math.round(rgba[4 * i + k] * a + MIME_PINK[k] * (1 - a)) >> 3;
-    px[i] = (c(0) << 11) | (c(1) << 6) | (c(2) << 1) | 1;
+    const a = rgba[4 * i + 3] / 255, c = k => Math.round(rgba[4 * i + k] * a + hc[k] * (1 - a));
+    px[i] = rgba16([c(0), c(1), c(2)]);
   }
-  const out = new Uint32Array(FACE_WORDS);
+  const words = new Uint32Array(FACE_WORDS);
   for (let f = 0; f < FACE_N; f++) {
     const top = f >= 5 ? 0 : 32;          // eye frames take rows 0-31, mouth frames rows 32-63
     for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x += 2)
-      out[f * 1024 + y * 32 + x / 2] = ((px[(y + top) * 64 + x] << 16) | px[(y + top) * 64 + x + 1]) >>> 0;
+      words[f * 1024 + y * 32 + x / 2] = ((px[(y + top) * 64 + x] << 16) | px[(y + top) * 64 + x + 1]) >>> 0;
   }
-  return out;
+  const h = rgba16(hc);
+  return { words, head: new Uint32Array(HEAD_WORDS).fill(((h << 16) | h) >>> 0) };
 }
-function sameWords(R, at, words) { for (let i = 0; i < FACE_WORDS; i += 7) if (R[at + i] !== words[i]) return false; for (let i = 0; i < FACE_WORDS; i++) if (R[at + i] !== words[i]) return false; return true; }
-function faceTables(R) {                  // -> word index of each 11-frame block whose table is intact
+function sameWords(R, at, words) {
+  const n = words.length;
+  for (let i = 0; i < n; i += 7) if (R[at + i] !== words[i]) return false;
+  for (let i = 0; i < n; i++) if (R[at + i] !== words[i]) return false;
+  return true;
+}
+function faceTables(R) {                  // -> every 11-frame block whose table is intact (+ its head texture)
   const out = [];
   for (let i = 0x40000; i < R.length - 34; i++) {
     if (R[i] !== 0x00020040 || R[i + 1] !== 0x00200800) continue;
@@ -729,15 +742,30 @@ function faceTables(R) {                  // -> word index of each 11-frame bloc
     if ((a0 >>> 24) !== 0x80 || (a0 & 3)) continue;
     let ok = true;
     for (let k = 1; ok && k < FACE_N; k++) ok = R[i + 3 * k] === 0x00020040 && R[i + 3 * k + 1] === 0x00200800 && R[i + 3 * k + 2] === a0 + k * 0x1000;
-    if (ok && (a0 & 0x7FFFFF) + FACE_N * 0x1000 <= 0x800000) { out.push({ tab: i, at: (a0 & 0x7FFFFF) >> 2 }); i += 32; }
+    if (ok && (a0 & 0x7FFFFF) + FACE_N * 0x1000 <= 0x800000) {
+      const ha = R[i - 1], head = R[i - 3] === 0x00020004 && R[i - 2] === 0x00040010 && (ha >>> 24) === 0x80 && !(ha & 3) ? (ha & 0x7FFFFF) >> 2 : -1;
+      out.push({ tab: i, at: (a0 & 0x7FFFFF) >> 2, head });
+      i += 32;
+    }
   }
   return out;
 }
 function tableStill(R, t) { return R[t.tab] === 0x00020040 && R[t.tab + 2] === ((t.at << 2) | 0x80000000) >>> 0 && R[t.tab + 30] === 0x00020040; }
 function faceNewLoad() { faceTabs = null; faceLook[1] = 1; faceLook[2] = 2; facePainted[1] = facePainted[2] = null; faceMiss = 0; refreshFaces(); }
-function faceWords(p) { const src = faceOf(faceLook[p]); return src ? encodeFace(src) : null; }
-function refreshFaces() { for (const p of [1, 2]) faceShown[p] = faceWords(p); faceF = -99; }
+function refreshFaces() { for (const p of [1, 2]) { const s = faceOf(faceLook[p]); faceShown[p] = s ? encodeFace(s) : null; } faceF = -99; }
 
+// keep one block of the game's memory showing `want`; only ever overwrite the game's own picture or one we painted
+function syncBlock(R, at, want, ours) {
+  if (sameWords(R, at, want)) return true;
+  if (ours.some(w => w && w.length === want.length && sameWords(R, at, w))) { R.set(want, at); return true; }
+  return false;
+}
+function ourFaces(part) {                 // every picture the page may have put into a Mime (+ the game's own)
+  const out = [part === "words" ? faceOrig : headOrig];
+  for (const p of [1, 2]) for (const x of [faceShown[p], facePainted[p]]) if (x) out.push(x[part]);
+  for (const p of [1, 2]) { const s = faceOf(p); if (s) out.push(encodeFace(s)[part]); }
+  return out;
+}
 function faceTick(f) {
   if (!battleState || ramBase < 0 || f - faceF < 10 && f >= faceF) return;
   faceF = f;
@@ -748,21 +776,29 @@ function faceTick(f) {
     const c = faceTables(R);
     if (!faceOrig) {                      // the two live Mimes start out identical; the stale rental copy doesn't match
       for (let i = 0; i < c.length && !faceOrig; i++) for (let j = i + 1; j < c.length; j++)
-        if (sameWords(R, c[j].at, R.subarray(c[i].at, c[i].at + FACE_WORDS))) { faceOrig = R.slice(c[i].at, c[i].at + FACE_WORDS); break; }
+        if (sameWords(R, c[j].at, R.subarray(c[i].at, c[i].at + FACE_WORDS))) {
+          faceOrig = R.slice(c[i].at, c[i].at + FACE_WORDS);
+          if (c[i].head >= 0 && c[j].head >= 0 && sameWords(R, c[j].head, R.subarray(c[i].head, c[i].head + HEAD_WORDS))) headOrig = R.slice(c[i].head, c[i].head + HEAD_WORDS);
+          break;
+        }
       if (!faceOrig) return;
     }
-    const live = c.filter(t => sameWords(R, t.at, faceOrig)).sort((a, b) => b.at - a.at);   // P1's model sits higher
+    const known = ourFaces("words");      // normally the game's own face; ours too if we lost track mid-battle
+    const live = c.filter(t => known.some(w => sameWords(R, t.at, w))).sort((a, b) => b.at - a.at);   // P1's model sits higher
     if (live.length !== 2) { if (DEV && ++faceMiss % 30 === 1) log(`faces: ${c.length} tables, ${live.length} live`); return; }
     faceTabs = { 1: live[0], 2: live[1] };
-    if (DEV) log(`faces: P1 block 0x${(0x80000000 + live[0].at * 4).toString(16)}, P2 block 0x${(0x80000000 + live[1].at * 4).toString(16)} at frame ${f - lastLoadFrame} after the load`);
+    if (DEV) log(`faces: P1 block 0x${(0x80000000 + live[0].at * 4).toString(16)} head 0x${(0x80000000 + live[0].head * 4).toString(16)}, P2 block 0x${(0x80000000 + live[1].at * 4).toString(16)} head 0x${(0x80000000 + live[1].head * 4).toString(16)}, at frame ${f - lastLoadFrame} after the load`);
   }
+  let oursW = null, oursH = null;
   for (const p of [1, 2]) {
-    const at = faceTabs[p].at, want = faceShown[p] || faceOrig;
-    if (sameWords(R, at, want)) { facePainted[p] = faceShown[p]; continue; }
-    // only ever overwrite the game's own face or a face we painted (anything else isn't ours to touch)
-    if (sameWords(R, at, faceOrig) || (facePainted[p] && sameWords(R, at, facePainted[p]))) {
-      R.set(want, at); facePainted[p] = faceShown[p];
-      if (DEV) log(`faces: P${p} now shows ${faceShown[p] ? "player " + faceLook[p] + "'s face" : "Mr. Mime's own face"}`);
+    const t = faceTabs[p], s = faceShown[p], was = facePainted[p];
+    const wantW = s ? s.words : faceOrig, wantH = s ? s.head : headOrig;
+    let okFace = sameWords(R, t.at, wantW), okHead = !headOrig || t.head < 0 || sameWords(R, t.head, wantH);
+    if (!okFace) okFace = syncBlock(R, t.at, wantW, oursW || (oursW = ourFaces("words")));
+    if (!okHead) okHead = syncBlock(R, t.head, wantH, oursH || (oursH = ourFaces("head")));
+    if (okFace && okHead) {
+      if (DEV && was !== s) log(`faces: P${p} now shows ${s ? "player " + faceLook[p] + "'s face" : "Mr. Mime's own face"}`);
+      facePainted[p] = s;
     } else if (DEV && ++faceMiss % 30 === 1) log(`faces: P${p}'s face pictures changed to something unknown; left alone`);
   }
 }
@@ -774,20 +810,33 @@ function faceTransform(p) {
   refreshFaces();
 }
 
-// --- storage: the 64x64 picture only (never the photo), on this device ---
+// --- the current face: the 64x64 picture + head colour (+ which saved photo it came from), on this device ---
 const FACE_KEYS = { mine: "mimeDittosFace", p2local: "mimeDittosFaceP2" };
 const b64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = s => { try { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.length === FACE_PX * 4 ? u : null; } catch (e) { return null; } };
-function loadSavedFaces() { for (const k in FACE_KEYS) faceSrc[k] = unb64(localStorage.getItem(FACE_KEYS[k]) || ""); }
-function setFace(slot, rgba) {
-  faceSrc[slot] = rgba;
-  try { if (rgba) localStorage.setItem(FACE_KEYS[slot], b64(rgba)); else localStorage.removeItem(FACE_KEYS[slot]); } catch (e) { log("face not saved: " + e); }
+const okColor = c => Array.isArray(c) && c.length === 3 && c.every(v => Number.isInteger(v) && v >= 0 && v <= 255) ? c : null;
+function loadSavedFaces() {
+  for (const k in FACE_KEYS) {
+    const raw = localStorage.getItem(FACE_KEYS[k]) || "";
+    let rec = null;
+    try { rec = raw.startsWith("{") ? JSON.parse(raw) : { rgba: raw }; } catch (e) {}   // version 1 stored the bare picture
+    const rgba = rec && unb64(rec.rgba || "");
+    faceSrc[k] = rgba ? { rgba, head: okColor(rec.head) || MIME_PINK } : null;
+    faceMeta[k] = rgba && rec.photo ? { photo: rec.photo, place: rec.place || null } : null;
+  }
+}
+function setFace(slot, src, meta = null) {
+  faceSrc[slot] = src; faceMeta[slot] = src ? meta : null;
+  try {
+    if (src) localStorage.setItem(FACE_KEYS[slot], JSON.stringify({ v: 2, rgba: b64(src.rgba), head: src.head, photo: meta && meta.photo, place: meta && meta.place }));
+    else localStorage.removeItem(FACE_KEYS[slot]);
+  } catch (e) { log("face not saved: " + e); }
   drawThumbs();
   if (joinId) sendFaceToHost(); else refreshFaces();
 }
-function setGuestFace(data) {             // host: Player 2 sent their face (or null = back to normal)
+function setGuestFace(data, head) {       // host: Player 2 sent their face (or null = back to normal)
   const u = typeof data === "string" ? unb64(data) : null;
-  faceSrc.guest = u;
+  faceSrc.guest = u ? { rgba: u, head: okColor(head) || MIME_PINK } : null;
   refreshFaces();
   log(`faces: Player 2 ${u ? "sent their face" : "went back to normal"}`);
   if (u) { setStatus($("conn"), "Player 2 became Mr. Mime! 🎭", "ok"); send({ type: "event", text: "Your face is on your Mr. Mime! 🎭" }); }
@@ -804,37 +853,94 @@ function drawThumbs() {
     b.textContent = slot === "p2local" ? (faceSrc[slot] ? "🎭 Change Player 2's face" : "🎭 Player 2's face") : (faceSrc[slot] ? "🎭 Change my face" : "🎭 Become Mr. Mime");
   }
 }
-function flatten(rgba) {                  // what the game will show: soft edges blended into Mr. Mime's pink
-  const out = new Uint8ClampedArray(rgba.length);
+function flatten(src) {                   // what the game will show: soft edges blended into the head colour, 5 bits a channel
+  const rgba = src.rgba, out = new Uint8ClampedArray(rgba.length);
   for (let i = 0; i < rgba.length; i += 4) {
     const a = rgba[i + 3] / 255;
-    for (let k = 0; k < 3; k++) out[i + k] = (Math.round(rgba[i + k] * a + MIME_PINK[k] * (1 - a)) >> 3) * 255 / 31;
+    for (let k = 0; k < 3; k++) out[i + k] = (Math.round(rgba[i + k] * a + src.head[k] * (1 - a)) >> 3) * 255 / 31;
     out[i + 3] = 255;
   }
   return out;
 }
 
-// --- the face editor: pick a photo, drag/zoom it so the eyes and mouth sit on the guides ---
+// --- saved photos: kept ONLY in this browser (IndexedDB), so a face can be adjusted or reused without re-uploading ---
+const PHOTO_MAX = 24, PHOTO_SIDE = 1600;
+async function photoStore(mode) { return (await db()).transaction("photos", mode).objectStore("photos"); }
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function photoList() { try { return (await req((await photoStore("readonly")).getAll())).sort((a, b) => b.used - a.used); } catch (e) { log("photo list: " + e); return []; } }
+async function photoGet(id) { try { return id ? await req((await photoStore("readonly")).get(id)) : null; } catch (e) { return null; } }
+async function photoDelete(id) { try { await req((await photoStore("readwrite")).delete(id)); } catch (e) { log("photo delete: " + e); } }
+const toBlob = (c, q) => new Promise(r => c.toBlob(r, "image/jpeg", q));
+async function photoSave() {              // the photo in the editor (+ where it's placed); returns its id
+  const thumb = document.createElement("canvas"); thumb.width = thumb.height = 96; paintPhoto(thumb.getContext("2d"), 96);
+  let rec = ed.photoId && await photoGet(ed.photoId);
+  if (!rec && ed.srcHash) rec = (await photoList()).find(p => p.hash === ed.srcHash);   // same file chosen again: reuse it
+  if (rec) { rec.place = placement(); rec.used = Date.now(); rec.thumb = await toBlob(thumb, 0.85); const st = await photoStore("readwrite"); await req(st.put(rec)); return rec.id; }
+  const img = ed.img, k = Math.min(1, PHOTO_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, c.width, c.height);
+  const id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const rec2 = { id, hash: ed.srcHash, blob: await toBlob(c, 0.9), thumb: await toBlob(thumb, 0.85), place: placement(), used: Date.now() };
+  await req((await photoStore("readwrite")).put(rec2));   // encode first: an IndexedDB transaction closes while you await
+  const all = await photoList();          // keep the newest PHOTO_MAX
+  for (const old of all.slice(PHOTO_MAX)) await photoDelete(old.id);
+  return id;
+}
+let libDraw = 0;
+async function drawLibrary() {
+  const n = ++libDraw, box = $("face-lib"), list = await photoList();
+  if (n !== libDraw) return;              // a newer redraw started meanwhile
+  $("face-lib-wrap").hidden = !list.length;
+  box.innerHTML = "";
+  for (const p of list) {
+    const b = document.createElement("div"); b.className = "lib-item" + (p.id === ed.photoId ? " on" : "");
+    const im = document.createElement("img"); im.src = URL.createObjectURL(p.thumb); im.alt = "Saved photo"; im.title = "Use this photo";
+    im.onclick = () => faceEditorLoad(p.blob, p.place, p.id).then(drawLibrary).catch(() => {});
+    const x = document.createElement("button"); x.className = "lib-del"; x.textContent = "×"; x.title = "Delete this photo from this device";
+    x.onclick = async () => { await photoDelete(p.id); if (ed.photoId === p.id) ed.photoId = null; for (const s in faceMeta) if (faceMeta[s] && faceMeta[s].photo === p.id) faceMeta[s].photo = null; drawLibrary(); };
+    b.append(im, x); box.append(b);
+  }
+}
+
+// --- the face editor: pick (or reuse) a photo, drag/zoom it so the eyes and mouth sit on the guides ---
 // Guides match where Mr. Mime's own eyes and mouth sit on his head (slightly narrowed for human proportions).
-const ed = { img: null, cx: 0.5, cy: 0.5, zoom: 1, rot: 0, bright: 1, soft: true, slot: "mine", ptrs: new Map(), pinch: null };
-function openFaceEditor(slot) {
+const ed = { img: null, photoId: null, cx: 0.5, cy: 0.5, zoom: 1, rot: 0, bright: 1, soft: true, headMode: "auto", headColor: MIME_PINK.slice(),
+  picking: false, slot: "mine", ptrs: new Map(), pinch: null };
+const placement = () => ({ cx: ed.cx, cy: ed.cy, zoom: ed.zoom, rot: ed.rot, bright: ed.bright, soft: ed.soft, headMode: ed.headMode, headColor: ed.headColor.slice() });
+function applyPlacement(pl) {
+  pl = pl || {};
+  ed.cx = isFinite(pl.cx) ? pl.cx : 0.5; ed.cy = isFinite(pl.cy) ? pl.cy : 0.5; ed.zoom = isFinite(pl.zoom) ? Math.max(1, Math.min(8, pl.zoom)) : 1;
+  ed.rot = isFinite(pl.rot) ? pl.rot : 0; ed.bright = isFinite(pl.bright) ? pl.bright : 1; ed.soft = pl.soft !== false;
+  ed.headMode = ["auto", "pink", "custom"].includes(pl.headMode) ? pl.headMode : "auto"; ed.headColor = okColor(pl.headColor) || MIME_PINK.slice();
+  $("face-rot").value = ed.rot; $("face-bright").value = Math.round(ed.bright * 100); $("face-soft").checked = ed.soft;
+}
+async function openFaceEditor(slot) {
   ed.slot = slot;
   $("face-who").textContent = slot === "p2local" ? "· Player 2" : "";
-  $("face-private").textContent = joinId
-    ? "🔒 Your photo never leaves this device. Only the tiny 64×64 face is sent to Player 1's game, and it's remembered on this device until you press Forget."
-    : "🔒 Your photo never leaves this device. Only the tiny 64×64 face goes into the game (and Player 2's video), and it's remembered on this device until you press Forget.";
+  $("face-private").textContent = (joinId
+    ? "🔒 Only the tiny 64×64 face is sent, to Player 1's game. "
+    : "🔒 Only the tiny 64×64 face goes into the game (and Player 2's video). ") +
+    "Photos you use are saved only in this browser on this device, never uploaded, so you can adjust or reuse them. Delete them with × any time.";
   $("face-forget").disabled = !faceSrc[slot];
-  ed.img = null; $("face-file").value = ""; $("face-empty").hidden = false; $("face-use").disabled = true;
-  drawEditor();
-  if (faceSrc[slot]) $("face-preview").getContext("2d").putImageData(new ImageData(flatten(faceSrc[slot]), 64, 64), 0, 0);
-  else $("face-preview").getContext("2d").clearRect(0, 0, 64, 64);
+  ed.img = null; ed.photoId = null; ed.srcHash = null; ed.picking = false; $("face-file").value = ""; $("face-use").disabled = true;
+  $("face-empty").hidden = false; $("face-empty").textContent = "Choose a photo of a face to start";
+  applyPlacement(null);
   $("face-dlg").showModal();
+  drawEditor(); drawHeadUI(); drawLibrary();
+  const cur = faceSrc[slot], meta = faceMeta[slot];
+  if (cur) showPreview(cur);
+  else $("face-preview").getContext("2d").clearRect(0, 0, 64, 64);
+  const rec = meta && await photoGet(meta.photo);
+  if (rec) await faceEditorLoad(rec.blob, meta.place || rec.place, rec.id).catch(() => {});   // pick up where you left off
+  else if (cur) $("face-empty").textContent = "Choose a photo to change your face (this one was made before photos were saved)";
+  drawLibrary();
 }
-function faceEditorLoad(blob) {
+function faceEditorLoad(blob, place = null, photoId = null) {
   const url = URL.createObjectURL(blob), img = new Image();
+  const hashing = photoId ? Promise.resolve(null) : blob.arrayBuffer().then(b => sha256(new Uint8Array(b))).catch(() => null);
   return new Promise((res, rej) => {
-    img.onload = () => { ed.img = img; ed.cx = ed.cy = 0.5; ed.zoom = 1; ed.rot = 0; $("face-zoom").value = 0; $("face-rot").value = 0;
-      $("face-empty").hidden = true; $("face-use").disabled = false; drawEditor(); res(); };
+    img.onload = async () => { ed.img = img; ed.photoId = photoId; ed.srcHash = await hashing; applyPlacement(place);
+      $("face-empty").hidden = true; $("face-use").disabled = false; drawEditor(); drawHeadUI(); res(); };
     img.onerror = () => { $("face-empty").hidden = false; $("face-empty").textContent = "That file couldn't be opened as a picture. Try a JPG or PNG."; rej(new Error("bad image")); };
     img.src = url;
   });
@@ -847,7 +953,15 @@ function paintPhoto(ctx, S) {             // the photo as placed in the editor, 
   ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
   ctx.restore();
 }
-function renderFace() {                   // -> 64x64 RGBA8: downscaled in steps, brightness, soft oval edge in alpha
+// skin colour for the head: the median of the cheeks and forehead in the 64x64 face (eyes and mouth stay out of it)
+function skinColor(rgba) {
+  const ch = [[], [], []];
+  for (const [x0, y0, x1, y1] of [[10, 34, 18, 42], [46, 34, 54, 42], [26, 5, 38, 10]])
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let k = 0; k < 3; k++) ch[k].push(rgba[(y * 64 + x) * 4 + k]);
+  return ch.map(v => v.sort((a, b) => a - b)[v.length >> 1]);
+}
+function headColorFor(rgba) { return ed.headMode === "pink" ? MIME_PINK.slice() : ed.headMode === "custom" ? ed.headColor.slice() : skinColor(rgba); }
+function renderFace() {                   // -> { rgba: 64x64 (soft oval edge in alpha), head: [r, g, b] }
   let c = document.createElement("canvas"); c.width = c.height = 512; paintPhoto(c.getContext("2d"), 512);
   for (const S of [256, 128, 64]) { const d = document.createElement("canvas"); d.width = d.height = S; const x = d.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, S, S); c = d; }
   const px = c.getContext("2d").getImageData(0, 0, 64, 64).data, out = new Uint8Array(FACE_PX * 4);
@@ -856,12 +970,24 @@ function renderFace() {                   // -> 64x64 RGBA8: downscaled in steps
     for (let k = 0; k < 3; k++) out[i + k] = Math.max(0, Math.min(255, Math.round(px[i + k] * ed.bright)));
     out[i + 3] = ed.soft ? Math.round(255 * Math.max(0, Math.min(1, (1.08 - r) / 0.3))) : 255;
   }
-  return out;
+  return { rgba: out, head: headColorFor(out) };
+}
+const hex = c => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+function showPreview(src) {
+  $("face-preview").getContext("2d").putImageData(new ImageData(flatten(src), 64, 64), 0, 0);
+  $("face-preview-wrap").style.background = `rgb(${src.head.map(v => Math.round((v >> 3) * 255 / 31))})`;   // the head, in the game's 5-bit colour
+  $("face-headcolor").value = hex(src.head);
+}
+function drawHeadUI() {
+  for (const m of ["auto", "pink", "custom"]) $("face-head-" + m).classList.toggle("on", ed.headMode === m && !ed.picking);
+  $("face-head-pick").classList.toggle("on", ed.picking);
+  $("face-edit").classList.toggle("picking", ed.picking);
+  $("face-pick-hint").hidden = !ed.picking;
 }
 function drawEditor() {
   const cv = $("face-canvas"), S = cv.clientWidth || 300, dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(S * dpr)) { cv.width = cv.height = Math.round(S * dpr); }
-  const ctx = cv.getContext("2d");
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
   ctx.clearRect(0, 0, cv.width, cv.height);
   if (!ed.img) return;
   paintPhoto(ctx, cv.width);
@@ -869,18 +995,36 @@ function drawEditor() {
   cv.style.filter = `brightness(${ed.bright})`;
   $("face-guides").classList.toggle("soft", ed.soft);
   clearTimeout(drawEditor.t);
-  drawEditor.t = setTimeout(() => $("face-preview").getContext("2d").putImageData(new ImageData(flatten(renderFace()), 64, 64), 0, 0), 60);
+  drawEditor.t = setTimeout(() => showPreview(renderFace()), 60);
+}
+function pickColor(e) {                   // "Pick from photo": the colour under the finger/cursor becomes the head colour
+  const cv = $("face-canvas"), r = cv.getBoundingClientRect(), k = cv.width / r.width;
+  const x = Math.round((e.clientX - r.left) * k), y = Math.round((e.clientY - r.top) * k), n = Math.max(2, Math.round(3 * k));
+  const d = cv.getContext("2d").getImageData(Math.max(0, x - n), Math.max(0, y - n), 2 * n + 1, 2 * n + 1).data, sum = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += d[i + c];
+  ed.headColor = sum.map(v => Math.max(0, Math.min(255, Math.round(v / (d.length / 4) * ed.bright))));
+  ed.headMode = "custom"; ed.picking = false; drawHeadUI(); drawEditor();
 }
 function setupFaceEditor() {
   const box = $("face-edit");
-  $("face-file").onchange = e => { if (e.target.files[0]) faceEditorLoad(e.target.files[0]).catch(() => {}); };
+  $("face-file").onchange = e => { if (e.target.files[0]) faceEditorLoad(e.target.files[0]).then(drawLibrary).catch(() => {}); };
   // zoom slider is logarithmic: 0 -> 1x (the photo just covers the square), 100 -> 8x
   const setZoom = z => { ed.zoom = Math.max(1, Math.min(8, z)); };
   $("face-zoom").oninput = e => { ed.zoom = Math.pow(8, e.target.value / 100); drawEditor(); };
   $("face-rot").oninput = e => { ed.rot = +e.target.value; drawEditor(); };
   $("face-bright").oninput = e => { ed.bright = e.target.value / 100; drawEditor(); };
   $("face-soft").onchange = e => { ed.soft = e.target.checked; drawEditor(); };
-  box.addEventListener("pointerdown", e => { if (!ed.img) return; try { box.setPointerCapture(e.pointerId); } catch (err) {} ed.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); ed.pinch = null; });
+  $("face-head-auto").onclick = () => { ed.headMode = "auto"; ed.picking = false; drawHeadUI(); drawEditor(); };
+  $("face-head-pink").onclick = () => { ed.headMode = "pink"; ed.picking = false; drawHeadUI(); drawEditor(); };
+  $("face-head-pick").onclick = () => { if (!ed.img) return; ed.picking = !ed.picking; drawHeadUI(); };
+  $("face-head-custom").onclick = () => $("face-headcolor").click();
+  $("face-headcolor").oninput = e => { const v = e.target.value; ed.headColor = [1, 3, 5].map(i => parseInt(v.slice(i, i + 2), 16)); ed.headMode = "custom"; ed.picking = false; drawHeadUI(); drawEditor(); };
+  box.addEventListener("pointerdown", e => {
+    if (!ed.img) return;
+    if (ed.picking) { pickColor(e); return; }
+    try { box.setPointerCapture(e.pointerId); } catch (err) {}
+    ed.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); ed.pinch = null;
+  });
   box.addEventListener("pointermove", e => {
     if (!ed.ptrs.has(e.pointerId)) return;
     const W = box.clientWidth, prev = ed.ptrs.get(e.pointerId);
@@ -902,9 +1046,22 @@ function setupFaceEditor() {
     const z0 = ed.zoom; setZoom(z0 * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015))); const k = ed.zoom / z0;
     ed.cx = mx + (ed.cx - mx) * k; ed.cy = my + (ed.cy - my) * k; drawEditor();
   }, { passive: false });
-  $("face-use").onclick = () => { if (!ed.img) return; setFace(ed.slot, renderFace()); $("face-dlg").close(); };
+  $("face-use").onclick = async () => {
+    if (!ed.img) return;
+    $("face-use").disabled = true;
+    let photo = null;
+    try { photo = await photoSave(); } catch (e) { log("photo not saved: " + e); }   // the face still works if saving fails
+    setFace(ed.slot, renderFace(), { photo, place: placement() });
+    $("face-dlg").close();
+  };
   $("face-forget").onclick = () => { setFace(ed.slot, null); $("face-dlg").close(); };
   $("face-cancel").onclick = () => $("face-dlg").close();
+  $("face-lib-clear").onclick = async () => {
+    if (!confirm("Delete all your saved photos from this device? Faces that are on a Mr. Mime right now stay on.")) return;
+    for (const p of await photoList()) await photoDelete(p.id);
+    ed.photoId = null; for (const s in faceMeta) if (faceMeta[s]) faceMeta[s].photo = null;
+    drawLibrary();
+  };
   window.addEventListener("resize", () => { if ($("face-dlg").open) drawEditor(); });
 }
 function setupFaces() {                   // called once the play screen shows (host and guest)
@@ -920,7 +1077,10 @@ function setupFaces() {                   // called once the play screen shows (
   drawThumbs();
 }
 let guestLink = null;
-function sendFaceToHost() { if (guestLink && guestLink.open) guestLink.send({ type: "face", data: faceSrc.mine ? b64(faceSrc.mine) : null }); }
+function sendFaceToHost() {
+  const f = faceSrc.mine;
+  if (guestLink && guestLink.open) guestLink.send({ type: "face", data: f ? b64(f.rgba) : null, head: f ? f.head : null });
+}
 
 // ---------- theatre / full screen ----------
 function setupViews() {
@@ -1039,7 +1199,7 @@ function startPeerHost() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "metronome") metronome(2, false);
       else if (msg.type === "rematch") rematch("Player 2");
-      else if (msg.type === "face") setGuestFace(msg.data);
+      else if (msg.type === "face") setGuestFace(msg.data, msg.head);
     });
     conn.on("close", () => { if (guestConn === conn) { guestConn = null; guestHere = false; faceSrc.guest = null; refreshFaces(); setStatus($("conn"), "Player 2 left. Send the link again to play.", "warn"); if (mediaCall) mediaCall.close(); } });
   });
@@ -1199,13 +1359,13 @@ if (DEV) {
           await fetch("/blob?n=" + (a[0] || "ram") + ".ram", { method: "POST", body: out }); log(`dumpram ${a[0]} at frame ${frame()}`);
         }
         else if (c === "face" || c === "faceopen") {   // face <slot mine|p2local> <test picture> [cx cy zoom rot bright]
-          openFaceEditor(a[0]);
-          await faceEditorLoad(await (await fetch("/devimg/" + a[1])).blob());
+          await openFaceEditor(a[0]);
+          if (a[1] !== "-") await faceEditorLoad(await (await fetch("/devimg/" + a[1])).blob());   // "-" = keep the photo the editor reopened with
           if (a[2]) { ed.cx = +a[2]; ed.cy = +a[3]; ed.zoom = +a[4]; ed.rot = +(a[5] || 0); ed.bright = +(a[6] || 1); drawEditor(); }
-          if (c === "face") { await sleep(100); $("face-use").click(); }
+          if (c === "face") { await sleep(100); $("face-use").click(); await sleep(300); }
           log(`${c} ${a.join(" ")} done`);
         }
-        else if (c === "faceinfo") log("faceinfo " + JSON.stringify({ tabs: faceTabs && { 1: (faceTabs[1].at * 4).toString(16), 2: (faceTabs[2].at * 4).toString(16) }, look: faceLook, shown: [!!faceShown[1], !!faceShown[2]], orig: !!faceOrig, guestHere, guest: !!faceSrc.guest }));
+        else if (c === "faceinfo") log("faceinfo " + JSON.stringify({ tabs: faceTabs && { 1: (faceTabs[1].at * 4).toString(16), 2: (faceTabs[2].at * 4).toString(16), h1: (faceTabs[1].head * 4).toString(16), h2: (faceTabs[2].head * 4).toString(16) }, look: faceLook, shown: [!!faceShown[1], !!faceShown[2]], heads: [faceSrc.mine && faceSrc.mine.head, faceOf(2) && faceOf(2).head], orig: !!faceOrig, headOrig: !!headOrig, guestHere, guest: !!faceSrc.guest }));
         else if (c === "key") { document.dispatchEvent(new KeyboardEvent("keydown", { key: a[0], bubbles: true })); }
         else if (c === "audiolevel") {
           if (a[0] === "local") {
@@ -1248,7 +1408,7 @@ if (PREVIEW) {                       // dev only: show the play layout without a
       img.onload = () => {
         ed.img = img; $("face-empty").hidden = true; $("face-use").disabled = false;
         const p = (q.get("pos") || "").split(",").map(Number); if (p.length >= 3) { [ed.cx, ed.cy, ed.zoom] = p; ed.rot = p[3] || 0; }
-        drawEditor(); $("face-preview").getContext("2d").putImageData(new ImageData(flatten(renderFace()), 64, 64), 0, 0);
+        drawEditor(); drawHeadUI(); showPreview(renderFace());
       };
     }
   }

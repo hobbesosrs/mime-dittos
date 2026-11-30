@@ -109,7 +109,8 @@ footer a { color:var(--pink); }
 .face-sliders { display:flex; flex-direction:column; gap:6px; font-size:14px; }
 .face-sliders label:not(.toggle) { display:grid; grid-template-columns: 80px 1fr; align-items:center; }
 .face-side { display:flex; flex-direction:column; gap:8px; min-width:0; }
-#face-preview { width:192px; height:192px; image-rendering:pixelated; border-radius:8px; background:rgb(255,197,197); }
+#face-preview-wrap { width:max-content; padding:18px 26px 26px; border-radius:50% 50% 46% 46%; background:rgb(255,197,197); }
+#face-preview { display:block; width:160px; height:160px; image-rendering:pixelated; }
 #face-tips { background:#ffffff0a; border-radius:8px; padding:8px 10px; }
 #face-tips summary { cursor:pointer; font-weight:600; }
 #face-tips ul { margin:8px 0 0; padding-left:18px; font-size:14px; line-height:1.45; }
@@ -118,6 +119,21 @@ footer a { color:var(--pink); }
 .face-actions .spacer { flex:1; }
 @media (max-width: 640px) {
   .face-cols { grid-template-columns: 1fr; }
-  #face-preview { width:128px; height:128px; }
+  #face-preview { width:120px; height:120px; }
   #face-dlg { padding:12px; }
 }
+#face-edit.picking { cursor:crosshair; }
+#face-pick-hint { position:absolute; left:0; right:0; bottom:0; padding:8px; background:#000c; text-align:center; font-size:14px; }
+.face-head { position:relative; display:flex; flex-direction:column; gap:6px; }
+.seg { display:flex; flex-wrap:wrap; gap:4px; }
+.seg button { font-size:13px; padding:6px 9px; background:#2b303c; }
+.seg button.on { background:var(--blue); }
+#face-headcolor { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
+#face-lib-wrap { display:flex; flex-direction:column; gap:6px; }
+.lib-note { opacity:.8; }
+#face-lib { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }
+.lib-item { position:relative; flex:none; }
+.lib-item img { display:block; width:56px; height:56px; border-radius:8px; cursor:pointer; border:2px solid transparent; }
+.lib-item.on img { border-color:#ffe066; }
+.lib-del { position:absolute; top:-4px; right:-4px; width:20px; height:20px; padding:0; border-radius:50%; font-size:13px; line-height:20px; background:#000d; }
+.linkish { align-self:flex-start; background:none; padding:0; font-size:12px; opacity:.6; text-decoration:underline; }

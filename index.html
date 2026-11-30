@@ -105,18 +105,34 @@
           <text x="50" y="12">eyes in the circles</text><text x="50" y="86">mouth on the line</text>
         </svg>
         <div id="face-empty">Choose a photo of a face to start</div>
+        <div id="face-pick-hint" hidden>Tap the photo where the colour is right (e.g. your cheek)</div>
       </div>
-      <label class="pick"><input type="file" id="face-file" accept="image/*">📷 Choose a photo</label>
+      <label class="pick"><input type="file" id="face-file" accept="image/*">📷 Choose a new photo</label>
+      <div id="face-lib-wrap" hidden>
+        <div class="small">Your photos <span class="lib-note">(saved only on this device · tap one to use it again)</span></div>
+        <div id="face-lib"></div>
+        <button id="face-lib-clear" class="linkish">Delete all saved photos</button>
+      </div>
       <div class="face-sliders">
         <label>Zoom <input type="range" id="face-zoom" min="0" max="100" value="0"></label>
         <label>Tilt <input type="range" id="face-rot" min="-30" max="30" value="0"></label>
         <label>Brightness <input type="range" id="face-bright" min="60" max="160" value="100"></label>
-        <label class="toggle"><input type="checkbox" id="face-soft" checked> Soft edges (blend into Mr. Mime's pink)</label>
+        <label class="toggle"><input type="checkbox" id="face-soft" checked> Soft edges (blend into the head colour)</label>
+      </div>
+      <div class="face-head">
+        <div class="small">Head colour (the rest of Mr. Mime's head):</div>
+        <div class="seg">
+          <button id="face-head-auto" title="Use the skin colour from your photo">✨ Match photo</button>
+          <button id="face-head-pick" title="Tap the photo to pick the colour">🎯 Pick from photo</button>
+          <button id="face-head-custom" title="Choose any colour">🎨 Custom</button>
+          <button id="face-head-pink" title="Mr. Mime's own pink">Mr. Mime pink</button>
+        </div>
+        <input type="color" id="face-headcolor" value="#ffc5c5" aria-label="Head colour">
       </div>
     </div>
     <div class="face-side">
       <div class="small">How it looks in the game (64×64):</div>
-      <canvas id="face-preview" width="64" height="64"></canvas>
+      <div id="face-preview-wrap"><canvas id="face-preview" width="64" height="64"></canvas></div>
       <p class="small">Drag to move. Pinch, scroll or use Zoom to resize. Put your eyes in the circles and your mouth on the line.</p>
       <details id="face-tips">
         <summary>📸 Tips for a great Mr. Mime photo</summary>
