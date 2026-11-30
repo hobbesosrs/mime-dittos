@@ -406,7 +406,8 @@ function setupHostAudio() {
 const VOL_CODES = { effects: v => `810FC7DC ${v} 81078E64 0000 81078E66 ${v}`, music: v => `810FC7DE ${v} 81078E60 0000 81078E62 ${v}` };
 const VOL_CHEAT = { effects: 0, music: 1 };
 function setGameVolume(kind, pct) {
-  const v = Math.round(0x6FFF * pct / 100)     // 0x6FFF = the game's own default level (measured).toString(16).toUpperCase().padStart(4, "0");
+  // 0x6FFF = the game's own default level (measured); cheat codes want 4 hex digits
+  const v = Math.round(0x6FFF * pct / 100).toString(16).toUpperCase().padStart(4, "0");
   try { gm().setCheat(VOL_CHEAT[kind], 1, VOL_CODES[kind](v)); } catch (e) { log("cheat failed: " + e); }
 }
 function setupMixer(isHost) {
