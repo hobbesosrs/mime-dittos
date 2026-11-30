@@ -14,7 +14,7 @@ button { font-size:16px; padding:10px 16px; border-radius:8px; border:0; backgro
 button:disabled { opacity:.4; cursor:default; }
 button.big { font-size:20px; padding:14px 26px; background:var(--blue); }
 
-#play { display:grid; grid-template-columns: 220px minmax(0, 1fr) 260px; gap:16px; align-items:start;
+#play { display:grid; grid-template-columns: 260px minmax(0, 1fr) 260px; gap:16px; align-items:start;
   max-width:1500px; width:100%; }
 #stage { position:relative; width:min(100%, calc((100vh - 130px) * 4 / 3)); justify-self:center; aspect-ratio:4/3; background:#000; border-radius:8px; overflow:hidden; }
 #game, #remote { position:absolute; inset:0; width:100%; height:100%; }
@@ -26,8 +26,9 @@ button.big { font-size:20px; padding:14px 26px; background:var(--blue); }
 #bar-fill { height:100%; width:0; background:var(--pink); transition:width .3s; }
 
 .side { display:flex; flex-direction:column; gap:12px; min-width:0; }
-.side .metronome, #p2-box { width:100%; }
-#p2-box { display:flex; flex-direction:column; gap:8px; }
+.side .metronome, #p1-box, #p2-box { width:100%; }
+#p1-box, #p2-box { display:flex; flex-direction:column; gap:8px; }
+#me:empty { display:none; }
 .who { font-weight:800; letter-spacing:1px; text-transform:uppercase; font-size:14px; }
 .who.p1 { color:#8fb0ff; } .who.p2 { color:#8fe39f; }
 .row { display:flex; gap:6px; }
@@ -38,10 +39,15 @@ button.big { font-size:20px; padding:14px 26px; background:var(--blue); }
 #mixer input[type=range] { grid-column:1; width:100%; }
 #mixer output { grid-column:2; grid-row:2; font-size:13px; opacity:.8; }
 #mixer .small { margin-top:8px; }
+/* game over: Play again */
+#gameover { position:absolute; left:50%; bottom:8%; transform:translateX(-50%); z-index:40; display:flex; flex-direction:column;
+  align-items:center; gap:10px; padding:14px 22px; background:#000c; border-radius:12px; text-align:center; }
+#gameover-text { font-size:22px; font-weight:800; }
+
 /* moves history */
 #history { background:var(--card); border-radius:8px; padding:8px 10px; }
 #history > summary { cursor:pointer; font-weight:600; }
-#hist-body { max-height:38vh; overflow-y:auto; margin-top:6px; font-size:13px; }
+#hist-body { max-height:calc(100vh - 200px); overflow-y:auto; margin-top:6px; font-size:13px; }
 #hist-body .turn { display:grid; grid-template-columns:22px 1fr; gap:6px; align-items:baseline; padding:3px 0; border-top:1px solid #ffffff12; }
 #hist-body .tn { text-align:right; opacity:.5; font-variant-numeric:tabular-nums; }
 #hist-body .mvs { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
@@ -55,12 +61,14 @@ button.big { font-size:20px; padding:14px 26px; background:var(--blue); }
 
 /* theatre / full screen: the battle fills the window, controls stay at the sides */
 #play.theatre, #play:fullscreen { position:fixed; inset:0; z-index:100; margin:0; padding:12px; max-width:none; background:#000;
-  grid-template-columns: 220px minmax(0, 1fr) 260px; align-items:center; overflow:auto; }
+  grid-template-columns: 260px minmax(0, 1fr) 260px; align-items:center; overflow:auto; }
 #play.theatre #stage, #play:fullscreen #stage { width:min(100%, calc((100vh - 24px) * 4 / 3)); }
 @media (max-width: 900px) {
   #play, #play.theatre, #play:fullscreen { grid-template-columns: 1fr; }
   #stage { order:-1; width:100%; }
-  body.guest #left, #keys { display:none; }
+  #left { order:1; }
+  #keys { display:none; }
+  #hist-body { max-height:50vh; }
   #play.theatre #stage, #play:fullscreen #stage { width:min(100%, calc((100vh - 24px) * 4 / 3)); }
 }
 #invite .row { display:flex; gap:6px; margin-top:4px; }

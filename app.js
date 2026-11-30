@@ -373,6 +373,7 @@ function ready() {
   $("me").textContent = "You are Player 1 (top / blue).";
   $("metronome").onclick = hostMetronome;
   $("rematch").onclick = () => rematch("Player 1");
+  $("again").onclick = () => rematch("Player 1");
   setupBothPlayers();
   setupMixer(true);
   setupViews();
@@ -444,7 +445,8 @@ const MEM = { pp: [0x80287B00, 0x80288520], chosen: [0x80287B26, 0x80288546], hp
 const METRONOME_ID = 0x76;
 const REVEAL_TIMEOUT = 600;               // frames (10 s): a hidden move is shown at the latest this long after it was decided
 const TURN_AFTER = 120;                   // frames after a decision when its turn number is read (the counter lags behind)
-const WINNER_DELAY = 300;                 // frames after the knockout move is shown before the winner is shown
+const WINNER_DELAY = 300;
+const PP_FULL = 10;                       // Metronome's PP: refilled after every use (at 0 the game says "No PP" and that player is stuck)                 // frames after the knockout move is shown before the winner is shown
 let moveNames = [];                       // index = move id, read from the host's own ROM (the game's own spelling)
 function readMoveNames(rom) {
   const key = new TextEncoder().encode("POUND\0KARATE CHOP\0");
@@ -464,6 +466,7 @@ const isMove = v => v > 0 && v <= 165 && v !== METRONOME_ID;
 let ramBase = -1;
 function ramByte(a) { return emu().Module.HEAPU8[ramBase + ((a & 0x7FFFFF) ^ 3)]; }
 function ramU16(a) { return (ramByte(a) << 8) | ramByte(a + 1); }
+function ramWrite(a, v) { emu().Module.HEAPU8[ramBase + ((a & 0x7FFFFF) ^ 3)] = v; }
 function ramCandidates(st, H) {
   const OFF = 0x287A00, sig = new Uint32Array(st.buffer.slice(st.byteOffset + 460 + OFF, st.byteOffset + 460 + OFF + 256));
   let k = 0; while (k < 63 && (sig[k] === 0 || sig[k] === 0xFFFFFFFF || (sig[k] & 0xFF) === (sig[k] >>> 24))) k++;
@@ -507,6 +510,7 @@ function newMatch() {
   if (movesLog.matches.length > 30) movesLog.matches.shift();
   hs = { prev: null, skip: 8, newUse: [false, false], last: [null, null], ko: null, koAt: 0 };
   renderHistory(); sendHistory();
+  showGameOver(null); send({ type: "over", winner: null });
 }
 let revealCount = 0;
 function reveal(e, why, turnNow) {
@@ -528,7 +532,7 @@ function historyFrame() {
   if (!was) return;
   let changed = false;
   for (let p = 0; p < 2; p++) {
-    if (now.pp[p] === was.pp[p] - 1) hs.newUse[p] = true;  // Metronome was used (even if it calls the same move again)
+    if (now.pp[p] < was.pp[p]) hs.newUse[p] = true;        // Metronome was used (any drop: TRANSFORM sets PP to 5 in the same frame)
     const v = now.chosen[p];
     if (hs.newUse[p] && isMove(v) && !hs.ko) {
       for (const e of m.entries) if (e.p === p + 1 && reveal(e, "next use", now.turn)) changed = true;
@@ -543,6 +547,8 @@ function historyFrame() {
       for (const e of m.entries) if (e.p === p + 1 && reveal(e, "new selection", now.turn)) changed = true;
     }
   }
+  // refill Metronome's PP once the use has been counted above (only in battle; values outside 0-9 aren't PP)
+  for (let p = 0; p < 2; p++) if (!hs.ko && now.pp[p] < PP_FULL) { ramWrite(MEM.pp[p], PP_FULL); now.pp[p] = PP_FULL; }
   for (const e of m.entries) if (!e.turn && f - e.at >= TURN_AFTER) e.turn = Math.max(1, now.turn);
   // an attack animation starts: show that move, and anything decided before it (already announced)
   if (now.animSlot && (now.animSlot !== was.animSlot || now.animMove !== was.animMove)) {
@@ -557,9 +563,15 @@ function historyFrame() {
   }
   if (hs.ko && !m.winner) {
     if (m.entries.some(e => !e.shown)) hs.koAt = f;
-    else if (f - hs.koAt > WINNER_DELAY) { m.winner = hs.ko; changed = true; if (DEV) { log("history: winner shown " + hs.ko); devShot("winner"); } }
+    else if (f - hs.koAt > WINNER_DELAY) { m.winner = hs.ko; changed = true; showGameOver(m.winner); send({ type: "over", winner: m.winner }); if (DEV) { log("history: winner shown " + hs.ko); devShot("winner"); } }
   }
   if (changed) { renderHistory(); sendHistory(); }
+}
+
+// "Play again" on the battle screen once the winner is shown (host and guest)
+function showGameOver(winner) {
+  $("gameover").hidden = !winner;
+  if (winner) $("gameover-text").textContent = winner === "draw" ? "Both fainted: draw!" : `🏆 Player ${winner} wins!`;
 }
 
 // the shareable (and guest-side) view: only moves the game has already shown, grouped by turn
@@ -623,7 +635,7 @@ function setupViews() {
 }
 function updateKeys() {
   const both = $("both") && $("both").checked && !joinId;
-  $("keys").innerHTML = "Keys: " + (both ? "<b>Space</b> or <b>1</b> Metronome ×2 · <b>R</b> Rematch · " : "") + "<b>T</b> theatre · <b>F</b> full screen";
+  $("keys").innerHTML = "Keys: " + (both ? "<b>Space</b> or <b>1</b> Metronome · <b>R</b> Rematch · " : "") + "<b>T</b> theatre · <b>F</b> full screen";
 }
 
 // "Control both players": the host gets a P2 button + keyboard shortcuts (handy when streaming the tab)
@@ -632,8 +644,7 @@ function setupBothPlayers() {
   $("both-row").hidden = false;
   both.checked = localStorage.getItem("mimeDittosBoth") === "1";
   const apply = () => {
-    $("metronome").textContent = both.checked ? "METRONOME ×2" : "METRONOME";
-    $("me").textContent = both.checked ? "One press = Metronome for both Mr. Mimes." : "You are Player 1 (top / blue).";
+    $("me").textContent = both.checked ? "" : "You are Player 1 (top / blue).";
     localStorage.setItem("mimeDittosBoth", both.checked ? "1" : "0");
     updateKeys();
   };
@@ -654,6 +665,7 @@ function hostMetronome() {
 
 const lastPress = { 1: 0, 2: 0 };
 async function metronome(player, fromHere) {
+  if (hs && hs.ko) return;                              // match over: these inputs would only click through menus
   const now = performance.now();
   if (now - lastPress[player] < 2500) return;          // ignore double taps
   lastPress[player] = now;
@@ -732,7 +744,7 @@ function guestInit() {
     $("metronome").classList.add("p2");
     $("metronome2").replaceWith($("metronome"));
     $("p2-box").hidden = false;
-    $("me").textContent = "Player 1 runs the game.";
+    $("p1-box").hidden = true;
     $("p2-box").appendChild(Object.assign(document.createElement("div"), { className: "small", textContent: "That's you (bottom / green)." }));
     // phones only allow sound started from a tap: unlock an AudioContext now and play the battle audio through it
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -749,6 +761,7 @@ function guestInit() {
       conn.on("data", msg => {
         if (msg && msg.type === "event") setStatus($("conn"), msg.text, "ok");
         if (msg && msg.type === "history" && msg.view) renderHistory(msg.view);
+        if (msg && msg.type === "over") showGameOver(msg.winner);
         if (msg && msg.type === "full") { showOverlay("This battle already has two players."); }
       });
       conn.on("close", () => { showOverlay("Player 1 closed the battle."); $("metronome").disabled = true; $("rematch").disabled = true; });
@@ -783,6 +796,7 @@ function guestInit() {
       $("metronome").disabled = true; setTimeout(() => $("metronome").disabled = false, 2500);
     };
     $("rematch").onclick = () => { if (conn && conn.open) conn.send({ type: "rematch" }); };
+    $("again").onclick = () => $("rematch").onclick();
   });
 }
 
@@ -893,9 +907,9 @@ if (DEV) {
 const PREVIEW = DEV && new URLSearchParams(location.search).get("preview");
 if (PREVIEW) {                       // dev only: show the play layout without a game (for layout screenshots)
   $("play").hidden = false; showOverlay("Layout preview");
-  if (PREVIEW.includes("guest")) { document.body.classList.add("guest"); $("metronome").classList.add("p2"); $("metronome2").replaceWith($("metronome")); $("p2-box").hidden = false; }
+  if (PREVIEW.includes("guest")) { document.body.classList.add("guest"); $("metronome").classList.add("p2"); $("metronome2").replaceWith($("metronome")); $("p2-box").hidden = false; $("p1-box").hidden = true; }
   else { $("invite").hidden = false; $("invite-link").value = "https://hobbesosrs.github.io/mime-dittos/#join=abc123"; $("both-row").hidden = false;
-         $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) { $("both").checked = true; $("metronome").textContent = "METRONOME ×2"; } }
+         $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) $("both").checked = true; }
   $("mixer").open = PREVIEW.includes("mixer"); setupViews(); setStatus($("conn"), "Waiting for Player 2…");
   if (PREVIEW.includes("theatre")) $("play").classList.add("theatre");
   if (PREVIEW.includes("history")) renderHistory({ on: true, matches: [

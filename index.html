@@ -36,13 +36,18 @@
 
 <section id="play" hidden>
   <div id="left" class="side">
-    <div class="who p1">Player 1</div>
-    <button id="metronome" class="metronome" disabled>METRONOME</button>
-    <div id="me" class="small"></div>
+    <details id="history" open hidden>
+      <summary>Moves history <span id="hist-match" class="small"></span></summary>
+      <div id="hist-body"></div>
+    </details>
   </div>
   <div id="stage">
     <div id="game"></div>
     <video id="remote" playsinline autoplay hidden></video>
+    <div id="gameover" hidden>
+      <div id="gameover-text"></div>
+      <button id="again" class="big">Play again</button>
+    </div>
     <div id="overlay">
       <div id="overlay-text">Setting up the battle…</div>
       <div class="bar"><div id="bar-fill"></div></div>
@@ -50,6 +55,12 @@
     </div>
   </div>
   <div id="right" class="side">
+    <div id="p1-box">
+      <div class="who p1">Player 1</div>
+      <button id="metronome" class="metronome" disabled>METRONOME</button>
+      <label id="both-row" class="toggle" hidden><input type="checkbox" id="both"> Control both players (for streaming, e.g. on Discord)</label>
+      <div id="me" class="small"></div>
+    </div>
     <div id="p2-box" hidden>
       <div class="who p2">Player 2</div>
       <button id="metronome2" class="metronome p2">METRONOME</button>
@@ -60,11 +71,6 @@
     </div>
     <div id="conn" class="status"></div>
     <button id="rematch" disabled>Rematch</button>
-    <label id="both-row" class="toggle" hidden><input type="checkbox" id="both"> Control both players (for streaming, e.g. on Discord)</label>
-    <details id="history" open hidden>
-      <summary>Moves history <span id="hist-match" class="small"></span></summary>
-      <div id="hist-body"></div>
-    </details>
     <div class="row view">
       <button id="theatre" title="Fill the browser window (T)">▭ Theatre</button>
       <button id="fullscreen" title="Full screen (F)">⛶ Full screen</button>
