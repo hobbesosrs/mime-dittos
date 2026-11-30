@@ -107,6 +107,7 @@
         <div id="face-empty">Choose a photo of a face to start</div>
         <div id="face-pick-hint" hidden>Tap the photo where the colour is right (e.g. your cheek)</div>
       </div>
+      <div id="face-auto" class="small" hidden></div>
       <label class="pick"><input type="file" id="face-file" accept="image/*">📷 Choose a new photo</label>
       <div id="face-lib-wrap" hidden>
         <div class="small">Your photos <span class="lib-note">(saved only on this device · tap one to use it again)</span></div>
@@ -118,9 +119,10 @@
         <label>Tilt <input type="range" id="face-rot" min="-30" max="30" value="0"></label>
         <label>Brightness <input type="range" id="face-bright" min="60" max="160" value="100"></label>
         <label class="toggle"><input type="checkbox" id="face-soft" checked> Soft edges (blend into the head colour)</label>
+        <label class="toggle"><input type="checkbox" id="face-expr" checked> Expressions: blink, chant, shout (made from your photo)</label>
       </div>
       <div class="face-head">
-        <div class="small">Head colour (the rest of Mr. Mime's head):</div>
+        <div class="small">Skin colour (the rest of Mr. Mime's head, plus his arms and legs):</div>
         <div class="seg">
           <button id="face-head-auto" title="Use the skin colour from your photo">✨ Match photo</button>
           <button id="face-head-pick" title="Tap the photo to pick the colour">🎯 Pick from photo</button>
@@ -133,14 +135,21 @@
     <div class="face-side">
       <div class="small">How it looks in the game (64×64):</div>
       <div id="face-preview-wrap"><canvas id="face-preview" width="64" height="64"></canvas></div>
-      <p class="small">Drag to move. Pinch, scroll or use Zoom to resize. Put your eyes in the circles and your mouth on the line.</p>
+      <div id="face-expr-strip" hidden>
+        <figure><canvas width="64" height="64"></canvas><figcaption>Blink</figcaption></figure>
+        <figure><canvas width="64" height="64"></canvas><figcaption>Chant</figcaption></figure>
+        <figure><canvas width="64" height="64"></canvas><figcaption>Shout</figcaption></figure>
+        <figure><canvas width="64" height="64"></canvas><figcaption>Surprised</figcaption></figure>
+        <figure><canvas width="64" height="64"></canvas><figcaption>Angry</figcaption></figure>
+      </div>
+      <p class="small">Your face is lined up automatically when it can be found. Drag to move, pinch, scroll or use Zoom to resize: eyes in the circles, mouth on the line.</p>
       <details id="face-tips">
         <summary>📸 Tips for a great Mr. Mime photo</summary>
         <ul>
           <li><b>Look straight at the camera</b> with your head level, not turned or tilted.</li>
           <li><b>Light from the front:</b> face a window or a lamp. A bright window behind you or hard shadows turn into dark blobs.</li>
           <li><b>Phone at eye level, about arm's length away.</b> Very close selfies make noses huge; zoom in here instead.</li>
-          <li><b>Go big:</b> the face ends up only 64 pixels wide, so wide eyes, raised eyebrows and a huge grin (or a surprised "O") read best. Mime faces welcome.</li>
+          <li><b>Relaxed face, eyes open, mouth closed</b> works best with Expressions on: the game adds the blinks, scowls and shouts for you. With Expressions off, go big instead: wide eyes and a huge grin read best at 64 pixels.</li>
           <li><b>Show your eyes and forehead:</b> pull hair back, take off sunglasses, and watch for glare on glasses.</li>
           <li>Any background is fine: only the middle of your face is used.</li>
           <li>Old photos and screenshots work too. Check the 64×64 preview: if you can tell it's you there, it'll work in the game.</li>

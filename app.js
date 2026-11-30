@@ -696,7 +696,7 @@ function renderHistory(view = historyView()) {
 // A face is 64x64: its top half goes into every eye frame, its bottom half into every mouth frame (no blinking).
 // The head texture gets the face's head colour (matched to the photo's skin by default), and the face's soft edges
 // blend into that same colour.
-const FACE_N = 11, FACE_WORDS = FACE_N * 1024, FACE_PX = 64 * 64, HEAD_WORDS = 8;
+const FACE_N = 11, FACE_WORDS = FACE_N * 1024, FACE_PX = 64 * 64, HEAD_WORDS = 8, LIMB_WORDS = 64;   // limbs: the 4x32 arm/leg shading strip
 const MIME_PINK = [255, 197, 197];        // Mr. Mime's own skin colour
 const TRANSFORM_ID = 144;
 // a face = { rgba: Uint8Array(64*64*4) with a soft-edge mask in alpha, head: [r, g, b] }
@@ -705,7 +705,7 @@ const faceMeta = { mine: null, p2local: null };   // { photo: id in the photo li
 let guestHere = false;                    // host: a Player 2 is connected (their own face, or none, is used)
 const faceLook = { 1: 1, 2: 2 };          // whose face each Mime shows (TRANSFORM copies its target's)
 let faceTabs = null;                      // { 1: {tab, at, head}, 2: … } word indexes for the current load
-let faceOrig = null, headOrig = null;     // the game's own face and head words (memory only, for "back to normal")
+let faceOrig = null, headOrig = null, limbOrig = null;   // the game's own face, head and arm/leg words (memory only, for "back to normal")
 const facePainted = { 1: null, 2: null }; // what we last wrote into each Mime: { words, head }
 const faceShown = { 1: null, 2: null };   // what each Mime should show now (null = the game's own face)
 let faceF = -1, faceMiss = 0;
@@ -713,20 +713,29 @@ let faceF = -1, faceMiss = 0;
 function faceOf(p) { return p === 1 ? faceSrc.mine : guestHere ? faceSrc.guest : faceSrc.p2local; }
 function ram32() { const H = emu().Module.HEAPU8; return new Uint32Array(H.buffer, H.byteOffset + ramBase, 0x200000); }
 const rgba16 = c => ((c[0] >> 3) << 11) | ((c[1] >> 3) << 6) | ((c[2] >> 3) << 1) | 1;
-function encodeFace(src) {                // -> { words: the 11 frames as big-endian RGBA16 words, head: 8 words }
-  const px = new Uint16Array(FACE_PX), rgba = src.rgba, hc = src.head;
-  for (let i = 0; i < FACE_PX; i++) {
-    const a = rgba[4 * i + 3] / 255, c = k => Math.round(rgba[4 * i + k] * a + hc[k] * (1 - a));
-    px[i] = rgba16([c(0), c(1), c(2)]);
-  }
+function encodeFace(src) {                // -> { words: the 11 frames as big-endian RGBA16 words, head: 8 words, limbs }
+  const hc = src.head, enc = (rgba, i) => { const a = rgba[4 * i + 3] / 255, c = k => Math.round(rgba[4 * i + k] * a + hc[k] * (1 - a)); return rgba16([c(0), c(1), c(2)]); };
   const words = new Uint32Array(FACE_WORDS);
   for (let f = 0; f < FACE_N; f++) {
     const top = f >= 5 ? 0 : 32;          // eye frames take rows 0-31, mouth frames rows 32-63
-    for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x += 2)
-      words[f * 1024 + y * 32 + x / 2] = ((px[(y + top) * 64 + x] << 16) | px[(y + top) * 64 + x + 1]) >>> 0;
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x += 2) {
+      const pick = xx => src.expr ? enc(src.expr, f * 2048 + y * 64 + xx) : enc(src.rgba, (y + top) * 64 + xx);   // expr = the half each frame shows
+      words[f * 1024 + y * 32 + x / 2] = ((pick(x) << 16) | pick(x + 1)) >>> 0;
+    }
   }
   const h = rgba16(hc);
-  return { words, head: new Uint32Array(HEAD_WORDS).fill(((h << 16) | h) >>> 0) };
+  return { words, head: new Uint32Array(HEAD_WORDS).fill(((h << 16) | h) >>> 0), limbs: tintLimbs(hc) };
+}
+// arms and legs: the game's shaded strip, recoloured so its lightest shade matches the head colour (null until the game's strip is known)
+function tintLimbs(hc) {
+  if (!limbOrig) return null;
+  const px = [], out = new Uint32Array(LIMB_WORDS);
+  for (const w of limbOrig) px.push(w >>> 16, w & 0xFFFF);
+  const rgb = p => [(p >> 11) << 3, ((p >> 6) & 31) << 3, ((p >> 1) & 31) << 3];
+  const top = [0, 1, 2].map(k => Math.max(8, ...px.map(p => rgb(p)[k])));       // 232,176,176 in the game's strip
+  const t = px.map(p => rgba16(rgb(p).map((v, k) => Math.min(255, Math.round(v / top[k] * hc[k])))));
+  for (let i = 0; i < LIMB_WORDS; i++) out[i] = ((t[2 * i] << 16) | t[2 * i + 1]) >>> 0;
+  return out;
 }
 function sameWords(R, at, words) {
   const n = words.length;
@@ -744,7 +753,8 @@ function faceTables(R) {                  // -> every 11-frame block whose table
     for (let k = 1; ok && k < FACE_N; k++) ok = R[i + 3 * k] === 0x00020040 && R[i + 3 * k + 1] === 0x00200800 && R[i + 3 * k + 2] === a0 + k * 0x1000;
     if (ok && (a0 & 0x7FFFFF) + FACE_N * 0x1000 <= 0x800000) {
       const ha = R[i - 1], head = R[i - 3] === 0x00020004 && R[i - 2] === 0x00040010 && (ha >>> 24) === 0x80 && !(ha & 3) ? (ha & 0x7FFFFF) >> 2 : -1;
-      out.push({ tab: i, at: (a0 & 0x7FFFFF) >> 2, head });
+      const la = R[i - 13], limbs = R[i - 15] === 0x00020004 && R[i - 14] === 0x00200080 && (la >>> 24) === 0x80 && !(la & 3) ? (la & 0x7FFFFF) >> 2 : -1;
+      out.push({ tab: i, at: (a0 & 0x7FFFFF) >> 2, head, limbs });
       i += 32;
     }
   }
@@ -761,7 +771,7 @@ function syncBlock(R, at, want, ours) {
   return false;
 }
 function ourFaces(part) {                 // every picture the page may have put into a Mime (+ the game's own)
-  const out = [part === "words" ? faceOrig : headOrig];
+  const out = [part === "words" ? faceOrig : part === "head" ? headOrig : limbOrig];
   for (const p of [1, 2]) for (const x of [faceShown[p], facePainted[p]]) if (x) out.push(x[part]);
   for (const p of [1, 2]) { const s = faceOf(p); if (s) out.push(encodeFace(s)[part]); }
   return out;
@@ -779,6 +789,7 @@ function faceTick(f) {
         if (sameWords(R, c[j].at, R.subarray(c[i].at, c[i].at + FACE_WORDS))) {
           faceOrig = R.slice(c[i].at, c[i].at + FACE_WORDS);
           if (c[i].head >= 0 && c[j].head >= 0 && sameWords(R, c[j].head, R.subarray(c[i].head, c[i].head + HEAD_WORDS))) headOrig = R.slice(c[i].head, c[i].head + HEAD_WORDS);
+          if (c[i].limbs >= 0 && c[j].limbs >= 0 && sameWords(R, c[j].limbs, R.subarray(c[i].limbs, c[i].limbs + LIMB_WORDS))) { limbOrig = R.slice(c[i].limbs, c[i].limbs + LIMB_WORDS); refreshFaces(); faceF = f; }
           break;
         }
       if (!faceOrig) return;
@@ -789,14 +800,16 @@ function faceTick(f) {
     faceTabs = { 1: live[0], 2: live[1] };
     if (DEV) log(`faces: P1 block 0x${(0x80000000 + live[0].at * 4).toString(16)} head 0x${(0x80000000 + live[0].head * 4).toString(16)}, P2 block 0x${(0x80000000 + live[1].at * 4).toString(16)} head 0x${(0x80000000 + live[1].head * 4).toString(16)}, at frame ${f - lastLoadFrame} after the load`);
   }
-  let oursW = null, oursH = null;
+  let oursW = null, oursH = null, oursL = null;
   for (const p of [1, 2]) {
     const t = faceTabs[p], s = faceShown[p], was = facePainted[p];
-    const wantW = s ? s.words : faceOrig, wantH = s ? s.head : headOrig;
+    const wantW = s ? s.words : faceOrig, wantH = s ? s.head : headOrig, wantL = s && s.limbs || limbOrig;
     let okFace = sameWords(R, t.at, wantW), okHead = !headOrig || t.head < 0 || sameWords(R, t.head, wantH);
+    let okLimb = !limbOrig || t.limbs < 0 || sameWords(R, t.limbs, wantL);
     if (!okFace) okFace = syncBlock(R, t.at, wantW, oursW || (oursW = ourFaces("words")));
     if (!okHead) okHead = syncBlock(R, t.head, wantH, oursH || (oursH = ourFaces("head")));
-    if (okFace && okHead) {
+    if (!okLimb) okLimb = syncBlock(R, t.limbs, wantL, oursL || (oursL = ourFaces("limbs")));
+    if (okFace && okHead && okLimb) {
       if (DEV && was !== s) log(`faces: P${p} now shows ${s ? "player " + faceLook[p] + "'s face" : "Mr. Mime's own face"}`);
       facePainted[p] = s;
     } else if (DEV && ++faceMiss % 30 === 1) log(`faces: P${p}'s face pictures changed to something unknown; left alone`);
@@ -813,7 +826,7 @@ function faceTransform(p) {
 // --- the current face: the 64x64 picture + head colour (+ which saved photo it came from), on this device ---
 const FACE_KEYS = { mine: "mimeDittosFace", p2local: "mimeDittosFaceP2" };
 const b64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
-const unb64 = s => { try { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.length === FACE_PX * 4 ? u : null; } catch (e) { return null; } };
+const unb64 = (s, n = FACE_PX * 4) => { try { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.length === n ? u : null; } catch (e) { return null; } };
 const okColor = c => Array.isArray(c) && c.length === 3 && c.every(v => Number.isInteger(v) && v >= 0 && v <= 255) ? c : null;
 function loadSavedFaces() {
   for (const k in FACE_KEYS) {
@@ -821,22 +834,22 @@ function loadSavedFaces() {
     let rec = null;
     try { rec = raw.startsWith("{") ? JSON.parse(raw) : { rgba: raw }; } catch (e) {}   // version 1 stored the bare picture
     const rgba = rec && unb64(rec.rgba || "");
-    faceSrc[k] = rgba ? { rgba, head: okColor(rec.head) || MIME_PINK } : null;
+    faceSrc[k] = rgba ? { rgba, head: okColor(rec.head) || MIME_PINK, expr: typeof rec.expr === "string" ? unb64(rec.expr, EXPR_BYTES) : null } : null;
     faceMeta[k] = rgba && rec.photo ? { photo: rec.photo, place: rec.place || null } : null;
   }
 }
 function setFace(slot, src, meta = null) {
   faceSrc[slot] = src; faceMeta[slot] = src ? meta : null;
   try {
-    if (src) localStorage.setItem(FACE_KEYS[slot], JSON.stringify({ v: 2, rgba: b64(src.rgba), head: src.head, photo: meta && meta.photo, place: meta && meta.place }));
+    if (src) localStorage.setItem(FACE_KEYS[slot], JSON.stringify({ v: 3, rgba: b64(src.rgba), head: src.head, expr: src.expr ? b64(src.expr) : null, photo: meta && meta.photo, place: meta && meta.place }));
     else localStorage.removeItem(FACE_KEYS[slot]);
   } catch (e) { log("face not saved: " + e); }
   drawThumbs();
   if (joinId) sendFaceToHost(); else refreshFaces();
 }
-function setGuestFace(data, head) {       // host: Player 2 sent their face (or null = back to normal)
+function setGuestFace(data, head, expr) { // host: Player 2 sent their face (or null = back to normal)
   const u = typeof data === "string" ? unb64(data) : null;
-  faceSrc.guest = u ? { rgba: u, head: okColor(head) || MIME_PINK } : null;
+  faceSrc.guest = u ? { rgba: u, head: okColor(head) || MIME_PINK, expr: typeof expr === "string" ? unb64(expr, EXPR_BYTES) : null } : null;
   refreshFaces();
   log(`faces: Player 2 ${u ? "sent their face" : "went back to normal"}`);
   if (u) { setStatus($("conn"), "Player 2 became Mr. Mime! 🎭", "ok"); send({ type: "event", text: "Your face is on your Mr. Mime! 🎭" }); }
@@ -904,15 +917,15 @@ async function drawLibrary() {
 
 // --- the face editor: pick (or reuse) a photo, drag/zoom it so the eyes and mouth sit on the guides ---
 // Guides match where Mr. Mime's own eyes and mouth sit on his head (slightly narrowed for human proportions).
-const ed = { img: null, photoId: null, cx: 0.5, cy: 0.5, zoom: 1, rot: 0, bright: 1, soft: true, headMode: "auto", headColor: MIME_PINK.slice(),
-  picking: false, slot: "mine", ptrs: new Map(), pinch: null };
-const placement = () => ({ cx: ed.cx, cy: ed.cy, zoom: ed.zoom, rot: ed.rot, bright: ed.bright, soft: ed.soft, headMode: ed.headMode, headColor: ed.headColor.slice() });
+const ed = { img: null, photoId: null, cx: 0.5, cy: 0.5, zoom: 1, rot: 0, bright: 1, soft: true, expr: true, headMode: "auto", headColor: MIME_PINK.slice(),
+  picking: false, slot: "mine", ptrs: new Map(), pinch: null, touched: false, pts: null, ptsImg: null };
+const placement = () => ({ cx: ed.cx, cy: ed.cy, zoom: ed.zoom, rot: ed.rot, bright: ed.bright, soft: ed.soft, expr: ed.expr, headMode: ed.headMode, headColor: ed.headColor.slice() });
 function applyPlacement(pl) {
   pl = pl || {};
   ed.cx = isFinite(pl.cx) ? pl.cx : 0.5; ed.cy = isFinite(pl.cy) ? pl.cy : 0.5; ed.zoom = isFinite(pl.zoom) ? Math.max(1, Math.min(8, pl.zoom)) : 1;
-  ed.rot = isFinite(pl.rot) ? pl.rot : 0; ed.bright = isFinite(pl.bright) ? pl.bright : 1; ed.soft = pl.soft !== false;
+  ed.rot = isFinite(pl.rot) ? pl.rot : 0; ed.bright = isFinite(pl.bright) ? pl.bright : 1; ed.soft = pl.soft !== false; ed.expr = pl.expr !== false;
   ed.headMode = ["auto", "pink", "custom"].includes(pl.headMode) ? pl.headMode : "auto"; ed.headColor = okColor(pl.headColor) || MIME_PINK.slice();
-  $("face-rot").value = ed.rot; $("face-bright").value = Math.round(ed.bright * 100); $("face-soft").checked = ed.soft;
+  $("face-rot").value = ed.rot; $("face-bright").value = Math.round(ed.bright * 100); $("face-soft").checked = ed.soft; $("face-expr").checked = ed.expr;
 }
 async function openFaceEditor(slot) {
   ed.slot = slot;
@@ -922,7 +935,8 @@ async function openFaceEditor(slot) {
     : "🔒 Only the tiny 64×64 face goes into the game (and Player 2's video). ") +
     "Photos you use are saved only in this browser on this device, never uploaded, so you can adjust or reuse them. Delete them with × any time.";
   $("face-forget").disabled = !faceSrc[slot];
-  ed.img = null; ed.photoId = null; ed.srcHash = null; ed.picking = false; $("face-file").value = ""; $("face-use").disabled = true;
+  ed.img = null; ed.photoId = null; ed.srcHash = null; ed.picking = false; ed.pts = ed.ptsImg = null; $("face-file").value = ""; $("face-use").disabled = true;
+  setAutoNote(""); $("face-expr-strip").hidden = true;
   $("face-empty").hidden = false; $("face-empty").textContent = "Choose a photo of a face to start";
   applyPlacement(null);
   $("face-dlg").showModal();
@@ -939,8 +953,9 @@ function faceEditorLoad(blob, place = null, photoId = null) {
   const url = URL.createObjectURL(blob), img = new Image();
   const hashing = photoId ? Promise.resolve(null) : blob.arrayBuffer().then(b => sha256(new Uint8Array(b))).catch(() => null);
   return new Promise((res, rej) => {
-    img.onload = async () => { ed.img = img; ed.photoId = photoId; ed.srcHash = await hashing; applyPlacement(place);
-      $("face-empty").hidden = true; $("face-use").disabled = false; drawEditor(); drawHeadUI(); res(); };
+    img.onload = async () => { ed.img = img; ed.photoId = photoId; ed.srcHash = await hashing; ed.touched = false; applyPlacement(place);
+      $("face-empty").hidden = true; $("face-use").disabled = false; drawEditor(); drawHeadUI(); res();
+      ed.finding = faceFinder(img, !place); };         // in the background: line a new photo up, and find the points for expressions
     img.onerror = () => { $("face-empty").hidden = false; $("face-empty").textContent = "That file couldn't be opened as a picture. Try a JPG or PNG."; rej(new Error("bad image")); };
     img.src = url;
   });
@@ -961,16 +976,208 @@ function skinColor(rgba) {
   return ch.map(v => v.sort((a, b) => a - b)[v.length >> 1]);
 }
 function headColorFor(rgba) { return ed.headMode === "pink" ? MIME_PINK.slice() : ed.headMode === "custom" ? ed.headColor.slice() : skinColor(rgba); }
-function renderFace() {                   // -> { rgba: 64x64 (soft oval edge in alpha), head: [r, g, b] }
-  let c = document.createElement("canvas"); c.width = c.height = 512; paintPhoto(c.getContext("2d"), 512);
-  for (const S of [256, 128, 64]) { const d = document.createElement("canvas"); d.width = d.height = S; const x = d.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, S, S); c = d; }
-  const px = c.getContext("2d").getImageData(0, 0, 64, 64).data, out = new Uint8Array(FACE_PX * 4);
-  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
-    const i = (y * 64 + x) * 4, dx = (x + 0.5) / 32 - 1, dy = (y + 0.5) / 32 - 1, r = Math.sqrt(dx * dx + dy * dy);
-    for (let k = 0; k < 3; k++) out[i + k] = Math.max(0, Math.min(255, Math.round(px[i + k] * ed.bright)));
-    out[i + 3] = ed.soft ? Math.round(255 * Math.max(0, Math.min(1, (1.08 - r) / 0.3))) : 255;
+// -> { rgba: 64x64 (soft oval edge in alpha), head: [r, g, b], expr: the 11 expression half-pictures or null }
+function renderFace(withExpr = false) {
+  const big = document.createElement("canvas"); big.width = big.height = XS;
+  const bx = big.getContext("2d", { willReadFrequently: true }); paintPhoto(bx, XS);
+  const shrink = id => {                  // XS square -> 64x64 in halving steps, + brightness and the soft edge
+    if (id) bx.putImageData(id, 0, 0);
+    let c = big;
+    for (const S of [256, 128, 64]) { const d = document.createElement("canvas"); d.width = d.height = S; const x = d.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(c, 0, 0, S, S); c = d; }
+    const px = c.getContext("2d").getImageData(0, 0, 64, 64).data, out = new Uint8Array(FACE_PX * 4);
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4, dx = (x + 0.5) / 32 - 1, dy = (y + 0.5) / 32 - 1, r = Math.sqrt(dx * dx + dy * dy);
+      for (let k = 0; k < 3; k++) out[i + k] = Math.max(0, Math.min(255, Math.round(px[i + k] * ed.bright)));
+      out[i + 3] = ed.soft ? Math.round(255 * Math.max(0, Math.min(1, (1.08 - r) / 0.3))) : 255;
+    }
+    return out;
+  };
+  const neutral = withExpr && ed.expr ? bx.getImageData(0, 0, XS, XS) : null, rgba = shrink(null);
+  let expr = null;
+  if (neutral) {
+    const F = exprFrames(neutral, faceGeometry());
+    expr = new Uint8Array(EXPR_BYTES);
+    for (let f = 0; f < FACE_N; f++) {
+      const pic = F[f] === neutral ? rgba : shrink(F[f]);
+      expr.set(pic.subarray(f >= 5 ? 0 : 8192, (f >= 5 ? 0 : 8192) + 8192), f * 8192);
+    }
   }
-  return { rgba: out, head: headColorFor(out) };
+  return { rgba, head: headColorFor(rgba), expr };
+}
+// --- expressions: Mr. Mime blinks, chants and shouts by swapping 11 face pictures; we make all 11 from the one photo ---
+// Google's MediaPipe Face Landmarker (copied into site/vendor/mediapipe, runs in this browser, nothing is uploaded)
+// finds the eyelids, brows and lips; then the photo is gently warped: lids closed, eyes widened, brows lowered,
+// mouth opened. If no face is found (a drawing, a dark photo) the guides stand in for the face points.
+// The game shows the TOP half of eye frames 5-10 and the BOTTOM half of mouth frames 0-4 (measured 2026-11-30):
+// 5 normal, 6 half-closed and 7 closed (blinks, sleep, the Metronome chant), 8 wide (hit, confused), 9 angry
+// (the move fires), 10 looking aside (never seen); 0 neutral, 1-3 talking (the chant), 4 shout.
+const XS = 512, EXPR_BYTES = FACE_N * 32 * 64 * 4;      // working size; expr = the 11 half-pictures the game uses
+const LM = {
+  eA: { inner: 133, outer: 33, upper: [246, 161, 160, 159, 158, 157, 173], lower: [7, 163, 144, 145, 153, 154, 155], iris: 468,
+        brow: [70, 63, 105, 66, 107, 46, 53, 52, 65, 55], browInner: 107, browOuter: 70 },      // the eye on the photo's left
+  eB: { inner: 362, outer: 263, upper: [398, 384, 385, 386, 387, 388, 466], lower: [382, 381, 380, 374, 373, 390, 249], iris: 473,
+        brow: [300, 293, 334, 296, 336, 276, 283, 282, 295, 285], browInner: 336, browOuter: 300 },
+  mouth: { left: 61, right: 291, upIn: 13, loIn: 14 }, chin: 152,
+};
+let lmLoad = null;
+function landmarker() {                   // loaded the first time a photo is opened (~18 MB, then cached by the browser)
+  if (!lmLoad) {
+    lmLoad = (async () => {
+      const base = new URL("vendor/mediapipe/", location.href).href;
+      const { FaceLandmarker, FilesetResolver } = await import(base + "vision_bundle.mjs");
+      const files = await FilesetResolver.forVisionTasks(base + "wasm");
+      return FaceLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: base + "face_landmarker.task", delegate: "CPU" }, runningMode: "IMAGE", numFaces: 1 });
+    })();
+    lmLoad.catch(e => { log("face finder unavailable: " + e); lmLoad = null; });   // try again with the next photo
+  }
+  return lmLoad;
+}
+async function findFace(img) {            // -> 478 [x, y] points in image pixels, or null
+  const r = (await landmarker()).detect(img), p = r && r.faceLandmarks && r.faceLandmarks[0];
+  return p && p.length >= 474 ? p.map(q => [q.x * img.naturalWidth, q.y * img.naturalHeight]) : null;
+}
+function toSq(q) {                        // photo pixel -> pixel of the XS square, with the editor's placement
+  const img = ed.img, k = XS / Math.min(img.naturalWidth, img.naturalHeight) * ed.zoom, a = ed.rot * Math.PI / 180;
+  const dx = (q[0] - img.naturalWidth / 2) * k, dy = (q[1] - img.naturalHeight / 2) * k;
+  return [ed.cx * XS + dx * Math.cos(a) - dy * Math.sin(a), ed.cy * XS + dx * Math.sin(a) + dy * Math.cos(a)];
+}
+function autoPlace(pts) {                 // irises onto the eye guides (29%, 28%) and (71%, 28%)
+  const img = ed.img, a = pts[LM.eA.iris], b = pts[LM.eB.iris], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!(d > 2)) return false;
+  ed.rot = Math.max(-30, Math.min(30, -Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI));
+  ed.zoom = Math.max(1, Math.min(8, 0.42 * Math.min(img.naturalWidth, img.naturalHeight) / d));
+  ed.cx = ed.cy = 0;
+  const m = toSq([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+  ed.cx = 0.5 - m[0] / XS; ed.cy = 0.28 - m[1] / XS;
+  $("face-rot").value = ed.rot;
+  return true;
+}
+function faceGeometry() {                 // eyes, brows and mouth in the XS square
+  const pts = ed.pts && ed.ptsImg === ed.img ? ed.pts : null;
+  if (!pts) {
+    const eye = (cx, flip) => ({ c: [cx * XS, 0.28 * XS], ux: [flip, 0], vy: [0, 1], hw: 0.075 * XS, up: 0.03 * XS, lo: 0.022 * XS });
+    return { guessed: true, eyes: [eye(0.29, -1), eye(0.71, 1)], mouth: { c: [0.5 * XS, 0.73 * XS], ux: [1, 0], vy: [0, 1], hw: 0.13 * XS, chin: [0.5 * XS, 0.92 * XS] } };
+  }
+  const Q = i => toSq(pts[i]);
+  const axes = (p0, p1) => { const ux = [p1[0] - p0[0], p1[1] - p0[1]], w = Math.hypot(...ux) || 1; ux[0] /= w; ux[1] /= w;
+    const vy = [-ux[1], ux[0]]; if (vy[1] < 0) { vy[0] = -vy[0]; vy[1] = -vy[1]; } return { ux, vy, w }; };   // vy points down the face
+  const eye = e => {
+    const inner = Q(e.inner), outer = Q(e.outer), c = [(inner[0] + outer[0]) / 2, (inner[1] + outer[1]) / 2], { ux, vy, w } = axes(inner, outer);
+    const v = p => (p[0] - c[0]) * vy[0] + (p[1] - c[1]) * vy[1];
+    const up = Math.max(...e.upper.map(i => -v(Q(i)))), lo = Math.max(...e.lower.map(i => v(Q(i))));
+    return { c, ux, vy, hw: w / 2, up: Math.max(up, w * 0.12), lo: Math.max(lo, w * 0.08), browInner: Q(e.browInner), browOuter: Q(e.browOuter) };
+  };
+  const ui = Q(LM.mouth.upIn), li = Q(LM.mouth.loIn), { ux, vy, w } = axes(Q(LM.mouth.left), Q(LM.mouth.right));
+  return { eyes: [eye(LM.eA), eye(LM.eB)], mouth: { c: [(ui[0] + li[0]) / 2, (ui[1] + li[1]) / 2], ux, vy, hw: w / 2, chin: Q(LM.chin) } };
+}
+// warps: each returns a new ImageData, sampling the source backwards (bilinear); fn(x, y) -> [sx, sy (, colour, mix)] | null
+function warp(img, box, fn) {
+  const d = img.data, out = new ImageData(new Uint8ClampedArray(d), XS, XS), o8 = out.data, t = [0, 0, 0];
+  const [x0, y0, x1, y1] = box.map(v => Math.round(v));
+  for (let y = Math.max(0, y0); y < Math.min(XS, y1); y++) for (let x = Math.max(0, x0); x < Math.min(XS, x1); x++) {
+    const r = fn(x + 0.5, y + 0.5); if (!r) continue;
+    const sx = Math.max(0, Math.min(XS - 1.001, r[0] - 0.5)), sy = Math.max(0, Math.min(XS - 1.001, r[1] - 0.5));
+    const ix = sx | 0, iy = sy | 0, fx = sx - ix, fy = sy - iy, i = (iy * XS + ix) * 4, W4 = XS * 4;
+    for (let k = 0; k < 3; k++) t[k] = (d[i + k] * (1 - fx) + d[i + 4 + k] * fx) * (1 - fy) + (d[i + W4 + k] * (1 - fx) + d[i + W4 + 4 + k] * fx) * fy;
+    const o = (y * XS + x) * 4, col = r[2], mix = r[3] || 0;
+    for (let k = 0; k < 3; k++) o8[o + k] = col ? t[k] * (1 - mix) + col[k] * mix : t[k];
+  }
+  return out;
+}
+const eyeLocal = (e, x, y) => { const dx = x - e.c[0], dy = y - e.c[1]; return [(dx * e.ux[0] + dy * e.ux[1]) / e.hw, dx * e.vy[0] + dy * e.vy[1]]; };
+const eyeWorld = (e, u, v) => [e.c[0] + u * e.hw * e.ux[0] + v * e.vy[0], e.c[1] + u * e.hw * e.ux[1] + v * e.vy[1]];
+const eyeBox = (e, k = 2.2) => [e.c[0] - e.hw * k, e.c[1] - e.hw * k * 1.2, e.c[0] + e.hw * k, e.c[1] + e.hw * k];
+function lid(img, e, t) {                 // close the eye by t (1 = shut): pull the lid skin down to a lash line
+  const LASH = [45, 30, 30];
+  return warp(img, eyeBox(e), (x, y) => {
+    const [u, v] = eyeLocal(e, x, y); if (Math.abs(u) > 1.15) return null;
+    const s = Math.sqrt(Math.max(0, 1 - u ** 4));          // a full almond, so the corners close too
+    const up = -e.up * s, lo = e.lo * s, lidLine = up + (lo * 0.55 - up) * t, band = e.up * 0.9, top = up - band;
+    const shut = t >= 0.99, bandLo = e.lo * 0.9 + e.hw * 0.05, bottom = lo + bandLo;   // fully shut: the lower lid comes up too
+    if (v < top || v > (shut ? bottom : lidLine + e.hw * 0.06)) return null;
+    let sv = v;
+    if (v <= lidLine) sv = top + (v - top) * band / Math.max(1, lidLine - top);
+    else if (shut) sv = bottom - (bottom - v) * bandLo / Math.max(1, bottom - lidLine);
+    const p = eyeWorld(e, u, sv), dl = Math.abs(v - lidLine), w = e.hw * (0.05 + 0.05 * t);
+    if (t > 0 && dl < w && Math.abs(u) < 1.05) return [p[0], p[1], LASH, Math.min(0.85, (1 - dl / w) * (0.55 + 0.3 * Math.max(0, u * Math.sign(e.ux[0]))))];
+    return p;
+  });
+}
+function brow(img, e, dv) {               // move the brow by dv(along) (negative = up); along: 0 inner end, 1 outer end
+  const bi = e.browInner, bo = e.browOuter, bx = [bo[0] - bi[0], bo[1] - bi[1]], bl = Math.hypot(...bx) || 1, R = e.hw * 1.1;
+  return warp(img, [Math.min(bi[0], bo[0]) - R, Math.min(bi[1], bo[1]) - R, Math.max(bi[0], bo[0]) + R, Math.max(bi[1], bo[1]) + R * 0.9], (x, y) => {
+    const t = Math.max(0, Math.min(1, ((x - bi[0]) * bx[0] + (y - bi[1]) * bx[1]) / (bl * bl)));
+    const d = Math.hypot(x - bi[0] - bx[0] * t, y - bi[1] - bx[1] * t) / R; if (d >= 1) return null;
+    const m = dv(t) * (1 - d * d) ** 2;
+    return [x - e.vy[0] * m, y - e.vy[1] * m];
+  });
+}
+function wideEye(img, e, browsToo) {      // surprised: magnify the eye, lift the brow
+  const im = warp(img, eyeBox(e, 1.6), (x, y) => {
+    const dx = x - e.c[0], dy = y - e.c[1], r = Math.hypot(dx, dy) / (e.hw * 1.5); if (r >= 1) return null;
+    const k = 1 - 0.28 * (1 - r * r);
+    return [e.c[0] + dx * k, e.c[1] + dy * k];
+  });
+  return browsToo ? brow(im, e, () => -e.hw * 0.45) : im;
+}
+function openMouth(img, m, open, smile = 0, teeth = false) {   // lower lip and jaw drop by open × width; dark mouth inside
+  const O = open * m.hw * 2, chinV = (m.chin[0] - m.c[0]) * m.vy[0] + (m.chin[1] - m.c[1]) * m.vy[1], reach = Math.max(chinV * 1.25, O * 2);
+  const CAV = [55, 12, 18], TEETH = [235, 228, 215], TONGUE = [170, 60, 70];
+  return warp(img, [m.c[0] - m.hw * 1.9, m.c[1] - m.hw * 0.8, m.c[0] + m.hw * 1.9, m.c[1] + reach + O], (x, y) => {
+    const dx = x - m.c[0], dy = y - m.c[1], u = (dx * m.ux[0] + dy * m.ux[1]) / m.hw, v = dx * m.vy[0] + dy * m.vy[1];
+    if (Math.abs(u) > 1.8 || v < -m.hw * 0.6) return null;
+    const gap = O * Math.sqrt(Math.max(0, 1 - Math.min(1, Math.abs(u)) ** 2)), corner = smile * m.hw * 0.25 * Math.min(1, u * u);
+    const fall = Math.max(0, 1 - Math.max(0, v - gap) / (reach + 1)) * Math.max(0, 1 - Math.max(0, Math.abs(u) - 1) / 0.8);
+    if (v >= 0 && v < gap && Math.abs(u) < 1) {
+      const fy = v / gap;
+      return [x, y, teeth && fy < 0.28 ? TEETH : fy > 0.7 && gap > m.hw * 0.35 ? TONGUE : CAV, 0.92];
+    }
+    const shift = (v >= gap ? gap * fall + O * 0.15 * fall : 0) - corner * Math.max(0, 1 - Math.abs(v) / (m.hw * 0.5));
+    return shift ? [x - m.vy[0] * shift, y - m.vy[1] * shift] : null;
+  });
+}
+function exprFrames(neutral, g) {         // the 11 game frames as XS×XS ImageData
+  const real = !g.guessed, both = f => g.eyes.reduce((im, e) => f(im, e), neutral);
+  return [neutral,
+    openMouth(neutral, g.mouth, 0.10, 1), openMouth(neutral, g.mouth, 0.16),
+    openMouth(neutral, g.mouth, 0.28, 0, true), openMouth(neutral, g.mouth, 0.55, 0, true),
+    neutral,
+    both((im, e) => lid(im, e, 0.5)), both((im, e) => lid(im, e, 1)),
+    both((im, e) => wideEye(im, e, real)),
+    both((im, e) => lid(real ? brow(im, e, t => e.hw * (0.8 * (1 - t) - 0.15 * t)) : im, e, real ? 0.3 : 0.45)),
+    neutral];
+}
+// one game frame (expression or neutral) as a full 64×64 picture: eye frames use the neutral mouth and vice versa
+function exprPicture(src, f) {
+  const out = new Uint8Array(src.rgba);
+  if (src.expr) out.set(src.expr.subarray(f * 8192, f * 8192 + 8192), f >= 5 ? 0 : 8192);
+  return out;
+}
+let exprTimer = 0;
+function drawExprStrip() {                // the little Blink / Chant / Shout / Surprised / Angry previews
+  clearTimeout(exprTimer);
+  const strip = $("face-expr-strip");
+  if (!ed.img || !ed.expr) { strip.hidden = true; return; }
+  exprTimer = setTimeout(() => {
+    if (!ed.img || !ed.expr || !$("face-dlg").open) return;
+    const src = renderFace(true), cvs = strip.querySelectorAll("canvas");
+    [7, 3, 4, 8, 9].forEach((f, i) => cvs[i].getContext("2d").putImageData(new ImageData(flatten({ rgba: exprPicture(src, f), head: src.head }), 64, 64), 0, 0));
+    strip.hidden = false;
+  }, 250);
+}
+function setAutoNote(text) { const n = $("face-auto"); n.textContent = text || ""; n.hidden = !text; }
+async function faceFinder(img, newPhoto) {   // find the face points for the photo in the editor; line it up if it's new
+  ed.pts = null; ed.ptsImg = null;
+  setAutoNote("🔍 Finding your face… (the first time downloads the face finder, about 18 MB)");
+  let pts = null;
+  try { pts = await findFace(img); }
+  catch (e) { if (ed.img === img) setAutoNote("The face finder couldn't load. Line your face up by hand; expressions will follow the guides."); return; }
+  if (ed.img !== img) return;             // another photo was chosen meanwhile
+  if (!pts) { setAutoNote("No face found. Line it up by hand; expressions will follow the guides."); drawEditor(); return; }
+  ed.pts = pts; ed.ptsImg = img;
+  if (newPhoto && !ed.touched && autoPlace(pts)) setAutoNote("✅ Lined up automatically. Drag or zoom to adjust.");
+  else setAutoNote("✅ Face found: expressions follow your eyes and mouth.");
+  drawEditor();
 }
 const hex = c => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
 function showPreview(src) {
@@ -996,6 +1203,7 @@ function drawEditor() {
   $("face-guides").classList.toggle("soft", ed.soft);
   clearTimeout(drawEditor.t);
   drawEditor.t = setTimeout(() => showPreview(renderFace()), 60);
+  drawExprStrip();
 }
 function pickColor(e) {                   // "Pick from photo": the colour under the finger/cursor becomes the head colour
   const cv = $("face-canvas"), r = cv.getBoundingClientRect(), k = cv.width / r.width;
@@ -1010,8 +1218,9 @@ function setupFaceEditor() {
   $("face-file").onchange = e => { if (e.target.files[0]) faceEditorLoad(e.target.files[0]).then(drawLibrary).catch(() => {}); };
   // zoom slider is logarithmic: 0 -> 1x (the photo just covers the square), 100 -> 8x
   const setZoom = z => { ed.zoom = Math.max(1, Math.min(8, z)); };
-  $("face-zoom").oninput = e => { ed.zoom = Math.pow(8, e.target.value / 100); drawEditor(); };
-  $("face-rot").oninput = e => { ed.rot = +e.target.value; drawEditor(); };
+  $("face-zoom").oninput = e => { ed.zoom = Math.pow(8, e.target.value / 100); ed.touched = true; drawEditor(); };
+  $("face-rot").oninput = e => { ed.rot = +e.target.value; ed.touched = true; drawEditor(); };
+  $("face-expr").onchange = e => { ed.expr = e.target.checked; drawEditor(); };
   $("face-bright").oninput = e => { ed.bright = e.target.value / 100; drawEditor(); };
   $("face-soft").onchange = e => { ed.soft = e.target.checked; drawEditor(); };
   $("face-head-auto").onclick = () => { ed.headMode = "auto"; ed.picking = false; drawHeadUI(); drawEditor(); };
@@ -1022,6 +1231,7 @@ function setupFaceEditor() {
   box.addEventListener("pointerdown", e => {
     if (!ed.img) return;
     if (ed.picking) { pickColor(e); return; }
+    ed.touched = true;
     try { box.setPointerCapture(e.pointerId); } catch (err) {}
     ed.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); ed.pinch = null;
   });
@@ -1041,7 +1251,7 @@ function setupFaceEditor() {
   const up = e => { ed.ptrs.delete(e.pointerId); ed.pinch = null; };
   box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
   box.addEventListener("wheel", e => {
-    if (!ed.img) return; e.preventDefault();
+    if (!ed.img) return; e.preventDefault(); ed.touched = true;
     const r = box.getBoundingClientRect(), mx = (e.clientX - r.left) / r.width, my = (e.clientY - r.top) / r.width;
     const z0 = ed.zoom; setZoom(z0 * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015))); const k = ed.zoom / z0;
     ed.cx = mx + (ed.cx - mx) * k; ed.cy = my + (ed.cy - my) * k; drawEditor();
@@ -1049,9 +1259,13 @@ function setupFaceEditor() {
   $("face-use").onclick = async () => {
     if (!ed.img) return;
     $("face-use").disabled = true;
+    if (ed.finding && ed.expr) {          // let the face finder finish (it's usually done already), so expressions fit
+      const t = $("face-use").textContent; $("face-use").textContent = "Finding your face…";
+      await Promise.race([ed.finding, sleep(15000)]); $("face-use").textContent = t;
+    }
     let photo = null;
     try { photo = await photoSave(); } catch (e) { log("photo not saved: " + e); }   // the face still works if saving fails
-    setFace(ed.slot, renderFace(), { photo, place: placement() });
+    setFace(ed.slot, renderFace(true), { photo, place: placement() });
     $("face-dlg").close();
   };
   $("face-forget").onclick = () => { setFace(ed.slot, null); $("face-dlg").close(); };
@@ -1079,7 +1293,7 @@ function setupFaces() {                   // called once the play screen shows (
 let guestLink = null;
 function sendFaceToHost() {
   const f = faceSrc.mine;
-  if (guestLink && guestLink.open) guestLink.send({ type: "face", data: f ? b64(f.rgba) : null, head: f ? f.head : null });
+  if (guestLink && guestLink.open) guestLink.send({ type: "face", data: f ? b64(f.rgba) : null, head: f ? f.head : null, expr: f && f.expr ? b64(f.expr) : null });
 }
 
 // ---------- theatre / full screen ----------
@@ -1199,7 +1413,7 @@ function startPeerHost() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "metronome") metronome(2, false);
       else if (msg.type === "rematch") rematch("Player 2");
-      else if (msg.type === "face") setGuestFace(msg.data, msg.head);
+      else if (msg.type === "face") setGuestFace(msg.data, msg.head, msg.expr);
     });
     conn.on("close", () => { if (guestConn === conn) { guestConn = null; guestHere = false; faceSrc.guest = null; refreshFaces(); setStatus($("conn"), "Player 2 left. Send the link again to play.", "warn"); if (mediaCall) mediaCall.close(); } });
   });
@@ -1361,7 +1575,10 @@ if (DEV) {
         else if (c === "face" || c === "faceopen") {   // face <slot mine|p2local> <test picture> [cx cy zoom rot bright]
           await openFaceEditor(a[0]);
           if (a[1] !== "-") await faceEditorLoad(await (await fetch("/devimg/" + a[1])).blob());   // "-" = keep the photo the editor reopened with
-          if (a[2]) { ed.cx = +a[2]; ed.cy = +a[3]; ed.zoom = +a[4]; ed.rot = +(a[5] || 0); ed.bright = +(a[6] || 1); drawEditor(); }
+          if (ed.finding) await ed.finding;
+          log(`face finder: ${ed.pts ? "found" : "no face"}, placement ${JSON.stringify(placement(), (k, v) => typeof v === "number" ? +v.toFixed(3) : v)}`);
+          if (a[2] === "noexpr") { ed.expr = false; $("face-expr").checked = false; drawEditor(); }
+          else if (a[2]) { ed.cx = +a[2]; ed.cy = +a[3]; ed.zoom = +a[4]; ed.rot = +(a[5] || 0); ed.bright = +(a[6] || 1); drawEditor(); }
           if (c === "face") { await sleep(100); $("face-use").click(); await sleep(300); }
           log(`${c} ${a.join(" ")} done`);
         }
@@ -1409,7 +1626,9 @@ if (PREVIEW) {                       // dev only: show the play layout without a
         ed.img = img; $("face-empty").hidden = true; $("face-use").disabled = false;
         const p = (q.get("pos") || "").split(",").map(Number); if (p.length >= 3) { [ed.cx, ed.cy, ed.zoom] = p; ed.rot = p[3] || 0; }
         drawEditor(); drawHeadUI(); showPreview(renderFace());
+        ed.finding = faceFinder(img, p.length < 3);
       };
+      if (q.get("hold")) document.body.appendChild(Object.assign(new Image(), { hidden: true, src: "/hold?ms=" + q.get("hold") }));
     }
   }
   if (PREVIEW.includes("history")) renderHistory({ on: true, matches: [

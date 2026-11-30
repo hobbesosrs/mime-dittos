@@ -111,6 +111,12 @@ footer a { color:var(--pink); }
 .face-side { display:flex; flex-direction:column; gap:8px; min-width:0; }
 #face-preview-wrap { width:max-content; padding:18px 26px 26px; border-radius:50% 50% 46% 46%; background:rgb(255,197,197); }
 #face-preview { display:block; width:160px; height:160px; image-rendering:pixelated; }
+#face-expr-strip { display:flex; flex-wrap:wrap; gap:6px; }
+#face-expr-strip[hidden] { display:none; }
+#face-expr-strip figure { margin:0; text-align:center; }
+#face-expr-strip canvas { display:block; width:52px; height:52px; image-rendering:pixelated; border-radius:8px; }
+#face-expr-strip figcaption { font-size:11px; opacity:.75; }
+#face-auto { min-height:1.2em; }
 #face-tips { background:#ffffff0a; border-radius:8px; padding:8px 10px; }
 #face-tips summary { cursor:pointer; font-weight:600; }
 #face-tips ul { margin:8px 0 0; padding-left:18px; font-size:14px; line-height:1.45; }
