@@ -9,5 +9,9 @@ Mr. Mime vs. Mr. Mime, Metronome only, in real Pokémon Stadium, right in the br
 3. Player 2 opens the link and gets the live battle with a METRONOME button.
 
 No game files are included in this repository or sent to Player 2 (they only receive a video stream).
+
+`battle.bin` is a ready-made battle snapshot, **encrypted with a key derived from the ROM itself**: it can only be
+unlocked by a host who loads their own Pokémon Stadium (USA) v1.0 ROM, which skips the ~18 s menu setup. Without
+that ROM it is unreadable, and the page falls back to setting the battle up from the menus.
 Emulation by [EmulatorJS](https://emulatorjs.org); connections by [PeerJS](https://peerjs.com).
 Pokémon Stadium © Nintendo / Creatures / GAME FREAK / HAL Laboratory. Fan project, not affiliated.
