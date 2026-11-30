@@ -7,6 +7,7 @@ Mr. Mime vs. Mr. Mime, Metronome only, in real Pokémon Stadium, right in the br
 1. The host opens the page, picks **their own** Pokémon Stadium (USA) ROM, and clicks Start. The ROM stays on their device and is never uploaded.
 2. The page sets up the battle (about 40 seconds) and shows an invite link.
 3. Player 2 opens the link and gets the live battle with a METRONOME button.
+4. A **Moves history** panel lists the move Metronome called for each player, turn by turn, for every match (older matches fold away under the current one). It reads the game's memory but only shows a move once the game itself has shown it, so it never spoils a turn.
 
 No game files are included in this repository or sent to Player 2 (they only receive a video stream).
 

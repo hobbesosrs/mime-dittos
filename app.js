@@ -40,12 +40,17 @@ function frame() { try { return parseInt(gm().getFrameNum()); } catch (e) { retu
 
 // ---------- frame clock: resolves waits / applies inputs right after each emulated frame ----------
 let waiters = [];
+let histF = -1;
 function tick() {
   const f = frame();
   if (f < 0) return;
   const due = waiters.filter(w => f >= w.target);
   waiters = waiters.filter(w => f < w.target);
   due.forEach(w => w.resolve());
+  if (movesLog.on && (f - histF >= 2 || f < histF)) {     // moves history: a few RAM reads every 2 frames
+    histF = f;
+    try { historyFrame(); } catch (e) { log("history error: " + e); movesLog.on = false; renderHistory(); }
+  }
 }
 function installClock() {
   const M = emu().Module;
@@ -204,7 +209,7 @@ async function reseed() {
   const code = `8107A950 ${h(r >>> 16)} 8107A952 ${h(r & 0xFFFF)}`;
   try { gm().setCheat(SEED_CHEAT, 1, code); await waitFrames(2); gm().setCheat(SEED_CHEAT, 0, code); } catch (e) { log("reseed failed: " + e); }
 }
-function loadBattle() { gm().loadState(battleState); return reseed(); }
+function loadBattle() { gm().loadState(battleState); if (movesLog.on) newMatch(); return reseed(); }
 
 let progress = 0, progressMax = 1;
 function setProgress(done, text) {
@@ -291,6 +296,7 @@ function hostInit() {
     if (!z64) { setStatus($("rom-status"), "That doesn't look like an N64 ROM.", "bad"); return; }
     const h = await sha256(z64);
     romBytes = z64; romKey = `${h}|${EJS_VERSION}|${SETUP_VERSION}`;
+    moveNames = readMoveNames(z64);
     if (KNOWN_ROMS[h]) setStatus($("rom-status"), `✔ ${KNOWN_ROMS[h]}`, "ok");
     else setStatus($("rom-status"), "⚠ Unknown version. Only Pokémon Stadium (USA) v1.0 is tested; you can still try.", "warn");
     $("start").disabled = false;
@@ -333,7 +339,7 @@ async function onGameStarted() {
     gm().toggleFastForward(0);
     log(`shipped snapshot ok=${m.ok} d1=${m.d1} d2=${m.d2} in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     if (DEV) await devShot("shipped-check");
-    if (m.ok) { battleState = shipped; await loadBattle(); return ready(); }
+    if (m.ok) { battleState = shipped; await setupHistory(); await loadBattle(); return ready(); }
     gm().restart(); await waitFrames(30);
   }
   showOverlay("Setting up the battle…", "About 25 seconds.");
@@ -353,6 +359,7 @@ async function onGameStarted() {
   if (!ok) { showOverlay("Couldn't reach the battle 😢", "Reload the page to try again. If it keeps failing, your ROM may be a different version."); return; }
   battleState = introState;
   log("snapshot saved, bytes " + battleState.length);
+  await setupHistory();
   await loadBattle();                                     // play the intro (Poké Balls) for the first battle too
   ready();
 }
@@ -421,6 +428,171 @@ function setupMixer(isHost) {
     el.oninput = () => apply(k, +el.value, true);
     apply(k, +el.value, false);
   }
+}
+
+// ---------- moves history ----------
+// Battle memory, Pokémon Stadium US 1.0 (measured 2026-11-30 from RAM dumps; the battle engine is Gen 1's).
+// Each player's battle struct is 0xA20 apart: +0x00 = Metronome's PP (drops by 1 on every use), +0x26 = the move
+// being used (0x76 = Metronome when picked, then the move Metronome called). 0x800FCBC3 = turn counter (goes up ~50
+// frames after the first mover's move is decided). 0x800FCCAC = move of the attack animation now playing,
+// 0x800FCCAE = its place in the turn (1 = first attacker, 2 = second, 0 = none).
+// The game decides a move seconds before it shows it (the first mover's is in RAM ~3 s before its text box), so a
+// move stays hidden until its own animation starts, with fallbacks for moves that never animate (e.g. a miss).
+const MEM = { pp: [0x80287B00, 0x80288520], chosen: [0x80287B26, 0x80288546], hp: [0x80287AD8, 0x802884F8],
+  turn: 0x800FCBC3, animMove: 0x800FCCAC, animSlot: 0x800FCCAE };
+const METRONOME_ID = 0x76;
+const REVEAL_TIMEOUT = 600;               // frames (10 s): a hidden move is shown at the latest this long after it was decided
+const TURN_AFTER = 120;                   // frames after a decision when its turn number is read (the counter lags behind)
+const WINNER_DELAY = 300;                 // frames after the knockout move is shown before the winner is shown
+let moveNames = [];                       // index = move id, read from the host's own ROM (the game's own spelling)
+function readMoveNames(rom) {
+  const key = new TextEncoder().encode("POUND\0KARATE CHOP\0");
+  outer: for (let i = 0; i < rom.length - key.length; i++) {
+    for (let k = 0; k < key.length; k++) if (rom[i + k] !== key[k]) continue outer;
+    const names = [""]; let s = "";
+    for (let j = i; names.length <= 165 && j < i + 4000; j++) { if (rom[j] === 0) { names.push(s); s = ""; } else s += String.fromCharCode(rom[j]); }
+    return names;
+  }
+  return [];
+}
+const moveName = id => moveNames[id] || `Move #${id}`;
+const isMove = v => v > 0 && v <= 165 && v !== METRONOME_ID;
+
+// RDRAM lives inside EmulatorJS's WebAssembly heap. Find it once: look for a block of battle memory taken from a save
+// state, then keep the copy that changes from frame to frame (getState() leaves stale copies in the heap too).
+let ramBase = -1;
+function ramByte(a) { return emu().Module.HEAPU8[ramBase + ((a & 0x7FFFFF) ^ 3)]; }
+function ramU16(a) { return (ramByte(a) << 8) | ramByte(a + 1); }
+function ramCandidates(st, H) {
+  const OFF = 0x287A00, sig = new Uint32Array(st.buffer.slice(st.byteOffset + 460 + OFF, st.byteOffset + 460 + OFF + 256));
+  let k = 0; while (k < 63 && (sig[k] === 0 || sig[k] === 0xFFFFFFFF || (sig[k] & 0xFF) === (sig[k] >>> 24))) k++;
+  const H32 = new Uint32Array(H.buffer, 0, H.length >> 2), want = sig[k], out = [];
+  for (let i = k; i < H32.length - 64; i++) {
+    if (H32[i] !== want) continue;
+    let ok = true;
+    for (let j = 0; j < 64; j++) if (H32[i - k + j] !== sig[j]) { ok = false; break; }
+    if (ok) out.push((i - k) * 4 - OFF);
+  }
+  return out;
+}
+function sampleSum(H, base) { let s = 0; for (let a = 0; a < 0x800000; a += 997) s = (s * 31 + H[base + a]) | 0; return s; }
+async function findRam() {
+  const t0 = performance.now();
+  let cands = ramCandidates(new Uint8Array(gm().getState()), emu().Module.HEAPU8);
+  const before = cands.map(b => sampleSum(emu().Module.HEAPU8, b));
+  await waitFrames(4);
+  cands = cands.filter((b, i) => sampleSum(emu().Module.HEAPU8, b) !== before[i]);     // the live copy has moved on
+  const st = new Uint8Array(gm().getState()), H = emu().Module.HEAPU8;
+  cands = cands.filter(b => { for (let n = 0; n < 4096; n++) { const a = (n * 2053) & 0x7FFFFF; if (H[b + a] !== st[460 + a]) return false; } return true; });
+  ramBase = cands.length === 1 ? cands[0] : -1;
+  log(`findRam: base=${ramBase} candidates=${cands.length} in ${Math.round(performance.now() - t0)} ms`);
+  return ramBase >= 0;
+}
+
+// movesLog.matches = [{ n, entries: [{ p, ids: [move, chained…], at, turn, shown }], winner }]
+const movesLog = { on: false, matches: [], cur: null };
+let hs = null;                            // live tracking state for the current match
+async function setupHistory() {
+  try { movesLog.on = moveNames.length > 100 && await findRam(); } catch (e) { log("findRam failed: " + e); movesLog.on = false; }
+  renderHistory();
+}
+function newMatch() {
+  if (movesLog.cur) {
+    if (!movesLog.cur.entries.length) movesLog.matches.pop();          // nobody moved: reuse this match number
+    else { movesLog.cur.entries.forEach(e => { e.shown = true; if (!e.turn) e.turn = 1; }); if (hs && hs.ko && !movesLog.cur.winner) movesLog.cur.winner = hs.ko; }
+  }
+  movesLog.cur = { n: movesLog.matches.length ? movesLog.matches[movesLog.matches.length - 1].n + 1 : 1, entries: [], winner: null };
+  movesLog.matches.push(movesLog.cur);
+  if (movesLog.matches.length > 30) movesLog.matches.shift();
+  hs = { prev: null, skip: 8, newUse: [false, false], last: [null, null], ko: null, koAt: 0 };
+  renderHistory(); sendHistory();
+}
+let revealCount = 0;
+function reveal(e, why, turnNow) {
+  if (e.shown) return false;
+  e.shown = true;
+  if (!e.turn) e.turn = Math.max(1, turnNow);
+  if (DEV) { log(`history: P${e.p} ${e.ids.map(moveName).join(" > ")} shown by ${why}, turn ${e.turn} (decided ${frame() - e.at} frames ago)`); devShot("rev" + String(++revealCount).padStart(2, "0")); }
+  return true;
+}
+function historyFrame() {
+  if (!movesLog.on || !hs || ramBase < 0) return;
+  if (hs.skip > 0) { hs.skip--; return; }               // just after a snapshot load the memory isn't settled yet
+  const f = frame(), m = movesLog.cur;
+  if (m.winner) return;                                   // match over: the game moves on to menus (their memory is junk)
+  const now = { pp: MEM.pp.map(ramByte), chosen: MEM.chosen.map(ramByte), hp: MEM.hp.map(ramU16),
+    turn: ramByte(MEM.turn), animMove: ramByte(MEM.animMove), animSlot: ramByte(MEM.animSlot) };
+  const was = hs.prev;
+  hs.prev = now;
+  if (!was) return;
+  let changed = false;
+  for (let p = 0; p < 2; p++) {
+    if (now.pp[p] === was.pp[p] - 1) hs.newUse[p] = true;  // Metronome was used (even if it calls the same move again)
+    const v = now.chosen[p];
+    if (hs.newUse[p] && isMove(v) && !hs.ko) {
+      for (const e of m.entries) if (e.p === p + 1 && reveal(e, "next use", now.turn)) changed = true;
+      const e = { p: p + 1, ids: [v], at: f, turn: 0, shown: false };
+      m.entries.push(e); hs.last[p] = e; hs.newUse[p] = false;
+      if (DEV) log(`history: P${p + 1} decided ${moveName(v)} (hidden), counter ${now.turn}`);
+    } else if (!hs.newUse[p] && !hs.ko && isMove(v) && v !== was.chosen[p] && hs.last[p] && !hs.last[p].ids.includes(v)) {
+      hs.last[p].ids.push(v);                               // same use, new move: e.g. METRONOME → MIRROR MOVE → the copy
+      if (DEV) log(`history: P${p + 1} chain + ${moveName(v)}`);
+      changed = changed || hs.last[p].shown;
+    } else if (v === METRONOME_ID && was.chosen[p] !== METRONOME_ID) {
+      for (const e of m.entries) if (e.p === p + 1 && reveal(e, "new selection", now.turn)) changed = true;
+    }
+  }
+  for (const e of m.entries) if (!e.turn && f - e.at >= TURN_AFTER) e.turn = Math.max(1, now.turn);
+  // an attack animation starts: show that move, and anything decided before it (already announced)
+  if (now.animSlot && (now.animSlot !== was.animSlot || now.animMove !== was.animMove)) {
+    const hit = m.entries.find(e => !e.shown && e.ids.includes(now.animMove));
+    if (hit) for (const e of m.entries) if (e.at <= hit.at && reveal(e, e === hit ? "animation" : "later animation", now.turn)) changed = true;
+  }
+  for (const e of m.entries) if (f - e.at > REVEAL_TIMEOUT && reveal(e, "timeout", now.turn)) changed = true;
+  // knockout: remember it, show the winner once every move is visible + a short delay (the faint plays first)
+  if (!m.winner && !hs.ko && m.entries.length && (now.hp[0] === 0 || now.hp[1] === 0)) {
+    hs.ko = now.hp[0] === 0 && now.hp[1] === 0 ? "draw" : now.hp[0] === 0 ? 2 : 1; hs.koAt = f;
+    if (DEV) log(`history: knockout in RAM, winner ${hs.ko} (hidden)`);
+  }
+  if (hs.ko && !m.winner) {
+    if (m.entries.some(e => !e.shown)) hs.koAt = f;
+    else if (f - hs.koAt > WINNER_DELAY) { m.winner = hs.ko; changed = true; if (DEV) { log("history: winner shown " + hs.ko); devShot("winner"); } }
+  }
+  if (changed) { renderHistory(); sendHistory(); }
+}
+
+// the shareable (and guest-side) view: only moves the game has already shown, grouped by turn
+function historyView() {
+  return { on: movesLog.on, matches: movesLog.matches.map(m => {
+    const turns = [];
+    for (const e of m.entries) {
+      if (!e.shown) continue;
+      let t = turns.find(t => t.n === e.turn);
+      if (!t) { t = { n: e.turn, moves: [] }; turns.push(t); }
+      t.moves.push({ p: e.p, names: e.ids.map(moveName) });
+    }
+    turns.sort((a, b) => a.n - b.n);
+    return { n: m.n, winner: m.winner, turns };
+  }) };
+}
+function sendHistory() { send({ type: "history", view: historyView() }); }
+function renderHistory(view = historyView()) {
+  const body = $("hist-body");
+  $("history").hidden = false;
+  if (!view.on) { body.innerHTML = '<div class="small">Moves history isn\'t available for this battle.</div>'; return; }
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const matchHtml = m => {
+    const rows = m.turns.map(t => `<div class="turn"><span class="tn" title="Turn ${t.n}">${t.n}</span><div class="mvs">` + t.moves.map(e =>
+      `<span class="mv p${e.p}"><b>P${e.p}</b> ${e.names.map(esc).join(' <span class="arrow">→</span> ')}</span>`).join("") + "</div></div>").join("");
+    const win = m.winner === "draw" ? '<div class="win">Both fainted: draw!</div>' : m.winner ? `<div class="win p${m.winner}">🏆 Player ${m.winner} wins!</div>` : "";
+    return (rows || '<div class="small">No moves yet.</div>') + win;
+  };
+  const ms = view.matches.slice().reverse();
+  if (!ms.length) { body.innerHTML = '<div class="small">No moves yet.</div>'; return; }
+  const [cur, ...old] = ms;
+  $("hist-match").textContent = `· Match ${cur.n}`;
+  body.innerHTML = `<div class="match">${matchHtml(cur)}</div>` + old.map(m =>
+    `<details class="old"><summary>Match ${m.n}${m.winner === "draw" ? " · draw" : m.winner ? ` · P${m.winner} won` : ""}</summary>${matchHtml(m)}</details>`).join("");
 }
 
 // ---------- theatre / full screen ----------
@@ -527,6 +699,7 @@ function startPeerHost() {
     guestConn = conn;
     conn.on("open", () => {
       setStatus($("conn"), "Player 2 joined! 🎉", "ok");
+      sendHistory();
       log("guest joined " + conn.peer);
       const stream = captureStream();
       window.lastStream = stream;
@@ -574,6 +747,7 @@ function guestInit() {
       conn.on("open", () => { setStatus($("conn"), "Connected! Waiting for video…", "ok"); });
       conn.on("data", msg => {
         if (msg && msg.type === "event") setStatus($("conn"), msg.text, "ok");
+        if (msg && msg.type === "history" && msg.view) renderHistory(msg.view);
         if (msg && msg.type === "full") { showOverlay("This battle already has two players."); }
       });
       conn.on("close", () => { showOverlay("Player 1 closed the battle."); $("metronome").disabled = true; $("rematch").disabled = true; });
@@ -632,7 +806,7 @@ if (DEV) {
         else if (c === "metronome") metronome(+a[0] || 1, false);
         else if (c === "rematch") rematch("dev");
         else if (c === "clearcache") { indexedDB.deleteDatabase("mime-dittos"); log("cache cleared"); }
-        else if (c === "romurl") { const r = new Uint8Array(await (await fetch("/rom.z64")).arrayBuffer()); romBytes = toZ64(r); romKey = `${await sha256(romBytes)}|${EJS_VERSION}|${SETUP_VERSION}`; setStatus($("rom-status"), "dev ROM loaded", "ok"); $("start").disabled = false; log("dev rom loaded"); }
+        else if (c === "romurl") { const r = new Uint8Array(await (await fetch("/rom.z64")).arrayBuffer()); romBytes = toZ64(r); moveNames = readMoveNames(romBytes); romKey = `${await sha256(romBytes)}|${EJS_VERSION}|${SETUP_VERSION}`; setStatus($("rom-status"), "dev ROM loaded", "ok"); $("start").disabled = false; log("dev rom loaded"); }
         else if (c === "start") { $("start").click(); }
         else if (c === "join") { $("join").click(); }
         else if (c === "click") { $(a[0]).click(); }
@@ -684,6 +858,12 @@ if (DEV) {
           for (let i = 0; i < st.length - pat.length && hits.length < 10; i++) { let ok = true; for (let k = 0; k < pat.length; k++) if (st[i + k] !== pat[k]) { ok = false; break; } if (ok) hits.push(i); }
           log(`statefind ${a[0]} len ${st.length} hits ${hits.join(",")} head ${[...st.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("")}`);
         }
+        else if (c === "js") { let r = await (0, eval)(line.trim().slice(3)); try { r = JSON.stringify(r); } catch (e) {} log("js " + String(r).slice(0, 3000)); }
+        else if (c === "dumpram") {   // RDRAM in normal (big-endian) address order -> dev/<name>.ram
+          const st = new Uint8Array(gm().getState()); const n = 8 * 1024 * 1024; const out = new Uint8Array(n);
+          for (let i = 0; i < n; i++) out[i] = st[460 + (i ^ 3)];
+          await fetch("/blob?n=" + (a[0] || "ram") + ".ram", { method: "POST", body: out }); log(`dumpram ${a[0]} at frame ${frame()}`);
+        }
         else if (c === "key") { document.dispatchEvent(new KeyboardEvent("keydown", { key: a[0], bubbles: true })); }
         else if (c === "audiolevel") {
           if (a[0] === "local") {
@@ -717,4 +897,10 @@ if (PREVIEW) {                       // dev only: show the play layout without a
          $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) { $("both").checked = true; $("metronome").textContent = "METRONOME ×2"; } }
   $("mixer").open = PREVIEW.includes("mixer"); setupViews(); setStatus($("conn"), "Waiting for Player 2…");
   if (PREVIEW.includes("theatre")) $("play").classList.add("theatre");
+  if (PREVIEW.includes("history")) renderHistory({ on: true, matches: [
+    { n: 1, winner: 2, turns: [{ n: 1, moves: [{ p: 1, names: ["TWINEEDLE"] }] }, { n: 2, moves: [{ p: 2, names: ["SOLARBEAM"] }, { p: 1, names: ["ACID ARMOR"] }] }] },
+    { n: 2, winner: null, turns: [{ n: 1, moves: [{ p: 1, names: ["PSYBEAM"] }] },
+      { n: 2, moves: [{ p: 2, names: ["BONE CLUB"] }, { p: 1, names: ["THUNDERBOLT"] }] },
+      { n: 3, moves: [{ p: 2, names: ["MIRROR MOVE", "THUNDERBOLT"] }, { p: 1, names: ["HI JUMP KICK"] }] },
+      { n: 4, moves: [{ p: 1, names: ["SELFDESTRUCT"] }] }] }] });
 } else if (joinId) guestInit(); else hostInit();
