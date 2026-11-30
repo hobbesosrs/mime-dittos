@@ -58,12 +58,15 @@
     <div id="p1-box">
       <div class="who p1">Player 1</div>
       <button id="metronome" class="metronome" disabled>METRONOME</button>
+      <div id="face-row1" class="face-row" hidden><canvas id="face-thumb1" class="face-thumb" width="64" height="64" hidden></canvas><button id="face-btn1" class="face-btn">🎭 Become Mr. Mime</button></div>
+      <div id="face-row2" class="face-row" hidden><canvas id="face-thumb2" class="face-thumb" width="64" height="64" hidden></canvas><button id="face-btn2" class="face-btn p2">🎭 Player 2's face</button></div>
       <label id="both-row" class="toggle" hidden><input type="checkbox" id="both"> Control both players (for streaming, e.g. on Discord)</label>
       <div id="me" class="small"></div>
     </div>
     <div id="p2-box" hidden>
       <div class="who p2">Player 2</div>
       <button id="metronome2" class="metronome p2">METRONOME</button>
+      <div id="face-row-g" class="face-row" hidden><canvas id="face-thumb-g" class="face-thumb" width="64" height="64" hidden></canvas><button id="face-btn-g" class="face-btn p2">🎭 Become Mr. Mime</button></div>
     </div>
     <div id="invite" hidden>
       <div>Send this link to Player 2:</div>
@@ -87,6 +90,56 @@
     <div id="keys" class="small"></div>
   </div>
 </section>
+
+<!-- "Become Mr. Mime": put your face on your Mr. Mime -->
+<dialog id="face-dlg">
+  <h2>🎭 Become Mr. Mime <span id="face-who" class="small"></span></h2>
+  <div class="face-cols">
+    <div class="face-main">
+      <div id="face-edit">
+        <canvas id="face-canvas"></canvas>
+        <svg id="face-guides" viewBox="0 0 100 100" aria-hidden="true">
+          <ellipse class="edge" cx="50" cy="50" rx="39" ry="39"/>
+          <circle cx="29" cy="28" r="8"/><circle cx="71" cy="28" r="8"/>
+          <line x1="33" y1="73" x2="67" y2="73"/>
+          <text x="50" y="12">eyes in the circles</text><text x="50" y="86">mouth on the line</text>
+        </svg>
+        <div id="face-empty">Choose a photo of a face to start</div>
+      </div>
+      <label class="pick"><input type="file" id="face-file" accept="image/*">📷 Choose a photo</label>
+      <div class="face-sliders">
+        <label>Zoom <input type="range" id="face-zoom" min="0" max="100" value="0"></label>
+        <label>Tilt <input type="range" id="face-rot" min="-30" max="30" value="0"></label>
+        <label>Brightness <input type="range" id="face-bright" min="60" max="160" value="100"></label>
+        <label class="toggle"><input type="checkbox" id="face-soft" checked> Soft edges (blend into Mr. Mime's pink)</label>
+      </div>
+    </div>
+    <div class="face-side">
+      <div class="small">How it looks in the game (64×64):</div>
+      <canvas id="face-preview" width="64" height="64"></canvas>
+      <p class="small">Drag to move. Pinch, scroll or use Zoom to resize. Put your eyes in the circles and your mouth on the line.</p>
+      <details id="face-tips">
+        <summary>📸 Tips for a great Mr. Mime photo</summary>
+        <ul>
+          <li><b>Look straight at the camera</b> with your head level, not turned or tilted.</li>
+          <li><b>Light from the front:</b> face a window or a lamp. A bright window behind you or hard shadows turn into dark blobs.</li>
+          <li><b>Phone at eye level, about arm's length away.</b> Very close selfies make noses huge; zoom in here instead.</li>
+          <li><b>Go big:</b> the face ends up only 64 pixels wide, so wide eyes, raised eyebrows and a huge grin (or a surprised "O") read best. Mime faces welcome.</li>
+          <li><b>Show your eyes and forehead:</b> pull hair back, take off sunglasses, and watch for glare on glasses.</li>
+          <li>Any background is fine: only the middle of your face is used.</li>
+          <li>Old photos and screenshots work too. Check the 64×64 preview: if you can tell it's you there, it'll work in the game.</li>
+        </ul>
+      </details>
+      <p id="face-private" class="small"></p>
+    </div>
+  </div>
+  <div class="face-actions">
+    <button id="face-forget" title="Mr. Mime goes back to normal and this device forgets your face">Forget my face</button>
+    <span class="spacer"></span>
+    <button id="face-cancel">Cancel</button>
+    <button id="face-use" class="big" disabled>Use this face</button>
+  </div>
+</dialog>
 
 <footer class="small">
   Fan project. Pokémon Stadium © Nintendo / Creatures / GAME FREAK / HAL Laboratory. No game files are included or shared:

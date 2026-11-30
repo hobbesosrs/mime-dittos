@@ -5,10 +5,18 @@ Mr. Mime vs. Mr. Mime, Metronome only, in real Pokémon Stadium, right in the br
 **Play:** https://hobbesosrs.github.io/mime-dittos/
 
 1. The host opens the page, picks **their own** Pokémon Stadium (USA) ROM, and clicks Start. The ROM stays on their device and is never uploaded.
-2. The page sets up the battle (about 40 seconds) and shows an invite link.
+2. The battle starts in a few seconds (or about 25 seconds if it has to be set up from the menus) and the page shows an invite link.
 3. Player 2 opens the link and gets the live battle with a METRONOME button.
 4. A **Moves history** panel lists the move Metronome called for each player, turn by turn, for every match (older matches fold away under the current one). It reads the game's memory but only shows a move once the game itself has shown it, so it never spoils a turn.
 5. When a Mr. Mime faints, the winner and a **Play again** button appear on the battle screen. Metronome's PP is refilled after every use, so a long battle never gets stuck on "No PP".
+
+6. **Become Mr. Mime:** each player can put their own face on their Mr. Mime. Pick a photo, line your eyes and mouth
+   up with the guides, and your face appears on your Mime in battle (and in its portrait next to the HP bar). If a Mime
+   uses **Transform**, it copies the other player's face until the next match. The editor has tips for taking a photo
+   that works well at the game's tiny 64×64 size.
+   **Privacy:** the photo never leaves your device. Only the 64×64 face is used: the host's goes into their own game,
+   and Player 2's is sent straight to the host's browser over the same peer-to-peer link as the button presses. Nothing
+   is uploaded to this site. The face is remembered in that browser until you press "Forget my face".
 
 No game files are included in this repository or sent to Player 2 (they only receive a video stream).
 
