@@ -35,6 +35,11 @@
 </section>
 
 <section id="play" hidden>
+  <div id="left" class="side">
+    <div class="who p1">Player 1</div>
+    <button id="metronome" class="metronome" disabled>METRONOME</button>
+    <div id="me" class="small"></div>
+  </div>
   <div id="stage">
     <div id="game"></div>
     <video id="remote" playsinline autoplay hidden></video>
@@ -44,19 +49,32 @@
       <div id="overlay-sub" class="small"></div>
     </div>
   </div>
-  <div id="panel">
+  <div id="right" class="side">
+    <div id="p2-box" hidden>
+      <div class="who p2">Player 2</div>
+      <button id="metronome2" class="metronome p2">METRONOME</button>
+    </div>
     <div id="invite" hidden>
       <div>Send this link to Player 2:</div>
       <div class="row"><input id="invite-link" readonly><button id="copy">Copy</button></div>
     </div>
     <div id="conn" class="status"></div>
-    <button id="metronome" class="metronome" disabled>METRONOME</button>
-    <button id="metronome2" class="metronome p2" hidden>P2 METRONOME</button>
-    <div id="me" class="small"></div>
     <button id="rematch" disabled>Rematch</button>
     <label id="both-row" class="toggle" hidden><input type="checkbox" id="both"> Control both players (for streaming, e.g. on Discord)</label>
-    <div id="keys" class="small" hidden>Keyboard: <b>1</b> = Player 1 Metronome · <b>2</b> = Player 2 Metronome · <b>R</b> = Rematch</div>
-    <button id="sound" hidden>🔊 Sound: on</button>
+    <div class="row view">
+      <button id="theatre" title="Fill the browser window (T)">▭ Theatre</button>
+      <button id="fullscreen" title="Full screen (F)">⛶ Full screen</button>
+    </div>
+    <details id="mixer">
+      <summary>Volume</summary>
+      <label><span>Master <span class="small">(your speakers only)</span></span><input type="range" id="vol-master" min="0" max="100" value="100"><output id="vol-master-v">100%</output></label>
+      <div id="ingame-vol" hidden>
+        <label><span>Music</span><input type="range" id="vol-music" min="0" max="100" value="100"><output id="vol-music-v">100%</output></label>
+        <label><span id="vol-effects-name">Sound effects</span><input type="range" id="vol-effects" min="0" max="100" value="100"><output id="vol-effects-v">100%</output></label>
+        <div class="small">Music and sound effects change inside the game, so Player 2 and your stream hear them too.</div>
+      </div>
+    </details>
+    <div id="keys" class="small"></div>
   </div>
 </section>
 

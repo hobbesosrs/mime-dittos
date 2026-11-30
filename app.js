@@ -126,24 +126,33 @@ async function cachePut(key, val) {
 }
 
 // ---------- the menu path into Mime vs. Mime ----------
+// Two timing profiles: FAST (tuned 2026-11-29) and SAFE (the original, slower one, used if FAST fails).
+const PROFILES = {
+  fast: { scale: 0.45, tapHold: 6, tapGap: 8, mash: true, hubSettle: 120 },
+  safe: { scale: 1, tapHold: 8, tapGap: 12, mash: false },
+};
+let T = PROFILES.fast;
+const W = n => Math.max(6, Math.round(n * T.scale));            // scaled wait
 function pickMime(p) {
-  const s = [["press", p, "A", 18], ["wait", 420]];                        // Rental Only
-  for (let i = 0; i < 40; i++) s.push(["press", p, "DDOWN", 8], ["wait", 12]); // dex order, 3 per row
-  s.push(["wait", 60], ["press", p, "DRIGHT", 10], ["wait", 60],              // Mr. Mime (#122)
-    ["press", p, "A", 18], ["wait", 200], ["press", p, "A", 18], ["wait", 200], // open card, Enter: Yes
-    ["press", p, "START", 18], ["wait", 200], ["press", p, "A", 18], ["wait", 420]); // done, OK
+  const s = [["press", p, "A", 8], ["wait", W(420)]];                       // Rental Only
+  for (let i = 0; i < 40; i++) s.push(["press", p, "DDOWN", T.tapHold], ["wait", T.tapGap]); // dex order, 3 per row
+  s.push(["wait", W(60)], ["press", p, "DRIGHT", 8], ["wait", W(60)],        // Mr. Mime (#122)
+    ["press", p, "A", 8], ["wait", W(200)], ["press", p, "A", 8], ["wait", W(200)], // open card, Enter: Yes
+    ["press", p, "START", 8], ["wait", W(200)], ["press", p, "A", 8], ["wait", W(420)]); // done, OK
   return s;
 }
-const MACRO = [
-  ["press", 1, "DDOWN", 15], ["wait", 120], ["press", 1, "DRIGHT", 15], ["wait", 120], // hub: Stadium -> Kids Club -> Free Battle
-  ["press", 1, "A", 18], ["wait", 420],                                                   // Free Battle
-  ["press", 1, "A", 18], ["wait", 120], ["press", 1, "A", 18], ["wait", 120],             // 1P vs 2P
-  ["press", 1, "A", 18], ["wait", 420],                                                   // Anything Goes
-  ["press", 1, "A", 18], ["wait", 420],                                                   // Battle
-  ...pickMime(1), ...pickMime(2),
-  ["wait", 720], ["press", 1, "B", 18], ["press", 2, "B", 18], ["wait", 200],          // order: Mr. Mime is on B
-  ["press", 1, "A", 18], ["press", 2, "A", 18],                                           // Yes
-];
+function buildMacro() {
+  return [
+    ["press", 1, "DDOWN", 8], ["wait", W(120)], ["press", 1, "DRIGHT", 8], ["wait", W(120)], // hub: Stadium -> Kids Club -> Free Battle
+    ["press", 1, "A", 8], ["wait", W(420)],                                                  // Free Battle
+    ["press", 1, "A", 8], ["wait", W(120)], ["press", 1, "A", 8], ["wait", W(120)],          // 1P vs 2P
+    ["press", 1, "A", 8], ["wait", W(420)],                                                  // Anything Goes
+    ["press", 1, "A", 8], ["wait", W(420)],                                                  // Battle
+    ...pickMime(1), ...pickMime(2),
+    ["wait", W(720)], ["press", 1, "B", 8], ["press", 2, "B", 8], ["wait", W(200)],        // order: Mr. Mime is on B
+    ["press", 1, "A", 8], ["press", 2, "A", 8],                                              // Yes
+  ];
+}
 
 let progress = 0, progressMax = 1;
 function setProgress(done, text) {
@@ -154,6 +163,21 @@ function showOverlay(text, sub = "") { $("overlay").hidden = false; $("overlay-t
 function hideOverlay() { $("overlay").hidden = true; }
 
 async function toHub() {
+  if (T.mash) {
+    // tap A through the intro, title and Game Pak Check; one A on the main menu, then hands off until the hub
+    for (let i = 0; i < 400; i++) {
+      const c = classify();
+      if (c.name === "hub") { await waitFrames(T.hubSettle); return true; }   // the hub fades in; early inputs are ignored
+      if (c.name === "mainmenu") {
+        await press(1, "A", 6);
+        for (let k = 0; k < 60; k++) { await waitFrames(10); const n = classify().name; if (n === "hub") { await waitFrames(T.hubSettle); return true; } }
+        continue;
+      }
+      await press(1, "A", 4); await waitFrames(12);
+      setProgress(Math.min(10, i / 8));
+    }
+    return false;
+  }
   for (let i = 0; i < 80; i++) {
     const c = classify();
     if (c.name === "hub") return true;
@@ -173,18 +197,24 @@ async function waitForMimes(maxFrames) {
   }
   return mimesOnScreen();
 }
-async function runSetup(fast) {
+async function runSetup(fast, profile) {
+  T = PROFILES[profile];
+  const MACRO = buildMacro();
   progressMax = 10 + MACRO.length;
+  const t0 = performance.now(), f0 = frame();
   if (fast) { gm().setFastForwardRatio(0); gm().toggleFastForward(1); }
   try {
     if (!(await toHub())) { log("setup: never reached hub"); return false; }
+    log(`setup(${profile}): hub at frame ${frame() - f0}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     for (let i = 0; i < MACRO.length; i++) {
       const [kind, ...a] = MACRO[i];
       if (kind === "press") await press(a[0], a[1], a[2]); else await waitFrames(a[0]);
+      if (DEV && window.__trace && kind === "wait" && a[0] >= 40) await devShot(`t${String(i).padStart(3, "0")}`);
       setProgress(10 + i);
     }
+    log(`setup(${profile}): macro done at frame ${frame() - f0}`);
     const m = await waitForMimes(2400);
-    log(`setup: mimes check ok=${m.ok} d1=${m.d1} d2=${m.d2}`);
+    log(`setup(${profile}): mimes ok=${m.ok} d1=${m.d1} d2=${m.d2} at frame ${frame() - f0}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     return m.ok;
   } finally {
     if (fast) gm().toggleFastForward(0);
@@ -249,13 +279,19 @@ async function onGameStarted() {
     }
     gm().restart(); await waitFrames(30);
   }
-  showOverlay("Setting up the battle…", "About 40 seconds.");
-  let ok = await runSetup(true);
+  showOverlay("Setting up the battle…", "About 25 seconds.");
+  let ok = await runSetup(true, window.__forceProfile || "fast");
   if (!ok) {
-    log("fast setup failed; retrying at normal speed");
+    log("fast setup failed; retrying with the safe timings");
+    showOverlay("Setting up the battle…", "Second try with slower timings, about 40 seconds.");
+    gm().restart(); await waitFrames(30);
+    ok = await runSetup(true, "safe");
+  }
+  if (!ok) {
+    log("safe setup failed; retrying at normal speed");
     showOverlay("Setting up the battle…", "Taking the slow road. This can take about 3 minutes.");
     gm().restart(); await waitFrames(30);
-    ok = await runSetup(false);
+    ok = await runSetup(false, "safe");
   }
   if (!ok) { showOverlay("Couldn't reach the battle 😢", "Reload the page to try again. If it keeps failing, your ROM may be a different version."); return; }
   await waitFrames(30);
@@ -267,6 +303,7 @@ async function onGameStarted() {
 
 function ready() {
   hideOverlay();
+  setupHostAudio();
   emu().setVolume(0.5);
   $("metronome").disabled = false;
   $("rematch").disabled = false;
@@ -275,7 +312,90 @@ function ready() {
   $("metronome2").onclick = () => metronome(2, true);
   $("rematch").onclick = () => rematch("Player 1");
   setupBothPlayers();
+  setupMixer(true);
+  setupViews();
   startPeerHost();
+}
+
+// ---------- sound: local speakers vs. what Player 2 hears ----------
+// EmulatorJS: per-source gain (its volume) -> ctx.gain -> speakers. We tap ctx.gain for Player 2's stream and put our
+// own "local" gain between ctx.gain and the speakers, so the Master slider never changes what Player 2 hears.
+let audioTap = null, localGain = null, guestGain = null, guestCtx = null;
+function setupHostAudio() {
+  try {
+    const C = emu().Module.AL && emu().Module.AL.currentCtx;
+    if (!C || audioTap) return;
+    const from = C.gain || Object.values(C.sources)[0].gain;
+    const dest = C.audioCtx.createMediaStreamDestination();
+    from.connect(dest);
+    if (C.gain) {
+      localGain = C.audioCtx.createGain();
+      try { C.gain.disconnect(C.audioCtx.destination); } catch (e) { log("gain disconnect: " + e); }
+      C.gain.connect(localGain).connect(C.audioCtx.destination);
+    }
+    audioTap = { dest, from, localGain };
+    window.__mimeAudioTap = audioTap;               // keep the nodes alive for the whole session
+  } catch (e) { log("audio setup failed: " + e); }
+}
+
+// In-game music / sound-effect volumes (pret/pokestadium, US 1.0), held with GameShark-style constant-write cheats:
+// libmus master volumes 0x800FC7DC (effects) / 0x800FC7DE (songs), plus the game's own saved copies (s32)
+// 0x80078E64 (effects) / 0x80078E60 (songs), which it re-sends to libmus (e.g. when ducking for the announcer).
+const VOL_CODES = { effects: v => `810FC7DC ${v} 81078E64 0000 81078E66 ${v}`, music: v => `810FC7DE ${v} 81078E60 0000 81078E62 ${v}` };
+const VOL_CHEAT = { effects: 0, music: 1 };
+function setGameVolume(kind, pct) {
+  const v = Math.round(0x6FFF * pct / 100)     // 0x6FFF = the game's own default level (measured).toString(16).toUpperCase().padStart(4, "0");
+  try { gm().setCheat(VOL_CHEAT[kind], 1, VOL_CODES[kind](v)); } catch (e) { log("cheat failed: " + e); }
+}
+function setupMixer(isHost) {
+  const saved = JSON.parse(localStorage.getItem("mimeDittosVol") || "{}");
+  const sliders = isHost ? ["master", "music", "effects"] : ["master"];
+  $("ingame-vol").hidden = !isHost;
+  const apply = (k, pct, user) => {
+    $("vol-" + k + "-v").textContent = pct + "%";
+    if (k === "master") {
+      const g = isHost ? localGain : guestGain;
+      if (g) g.gain.value = (pct / 100) ** 2;          // squared: feels more even to the ear
+      if (!isHost && guestCtx && guestCtx.state !== "running") guestCtx.resume().catch(() => {});
+    } else if (user || pct !== 100) setGameVolume(k, pct);   // untouched = the game's own volume handling
+    saved[k] = pct; localStorage.setItem("mimeDittosVol", JSON.stringify(saved));
+  };
+  for (const k of sliders) {
+    const el = $("vol-" + k);
+    if (typeof saved[k] === "number") el.value = saved[k];
+    el.oninput = () => apply(k, +el.value, true);
+    apply(k, +el.value, false);
+  }
+}
+
+// ---------- theatre / full screen ----------
+function setupViews() {
+  const play = $("play");
+  const sync = () => {
+    $("theatre").textContent = play.classList.contains("theatre") ? "▭ Exit theatre" : "▭ Theatre";
+    $("fullscreen").textContent = document.fullscreenElement ? "⛶ Exit full screen" : "⛶ Full screen";
+  };
+  const theatre = () => { play.classList.toggle("theatre"); sync(); };
+  const full = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (play.requestFullscreen) play.requestFullscreen().catch(e => log("fullscreen: " + e));
+    else theatre();                                    // iPhone Safari: no element full screen
+  };
+  $("theatre").onclick = theatre;
+  $("fullscreen").onclick = full;
+  document.addEventListener("fullscreenchange", sync);
+  document.addEventListener("keydown", e => {
+    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox" && e.target.type !== "range") return;
+    if (e.key === "t" || e.key === "T") { theatre(); e.preventDefault(); }
+    else if (e.key === "f" || e.key === "F") { full(); e.preventDefault(); }
+    else if (e.key === "Escape" && play.classList.contains("theatre") && !document.fullscreenElement) theatre();
+  });
+  sync();
+  updateKeys();
+}
+function updateKeys() {
+  const both = $("both") && $("both").checked && !joinId;
+  $("keys").innerHTML = "Keys: " + (both ? "<b>1</b> P1 Metronome · <b>2</b> P2 Metronome · <b>R</b> Rematch · " : "") + "<b>T</b> theatre · <b>F</b> full screen";
 }
 
 // "Control both players": the host gets a P2 button + keyboard shortcuts (handy when streaming the tab)
@@ -284,17 +404,16 @@ function setupBothPlayers() {
   $("both-row").hidden = false;
   both.checked = localStorage.getItem("mimeDittosBoth") === "1";
   const apply = () => {
-    $("metronome2").hidden = !both.checked;
+    $("p2-box").hidden = !both.checked;
     $("metronome2").disabled = false;
-    $("keys").hidden = !both.checked;
-    $("metronome").textContent = both.checked ? "P1 METRONOME" : "METRONOME";
     $("me").textContent = both.checked ? "You control both players." : "You are Player 1 (top / blue).";
     localStorage.setItem("mimeDittosBoth", both.checked ? "1" : "0");
+    updateKeys();
   };
   both.onchange = apply;
   apply();
   document.addEventListener("keydown", e => {
-    if (!both.checked || e.repeat || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
+    if (!both.checked || e.repeat || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox" && e.target.type !== "range") return;
     if (e.key === "1") { metronome(1, true); e.preventDefault(); }
     else if (e.key === "2") { metronome(2, true); e.preventDefault(); }
     else if (e.key === "r" || e.key === "R") { rematch("Player 1"); e.preventDefault(); }
@@ -322,22 +441,11 @@ async function rematch(who) {
   send({ type: "event", text: `Rematch! (${who})` });
 }
 
-// video from the game canvas + audio from the game's master output. The audio nodes are kept referenced for the
-// whole session (EmulatorJS's own capture let them be garbage-collected, and guests went silent after ~1 minute).
-let audioTap = null;
+// video from the game canvas + audio tapped in setupHostAudio()
 function captureStream() {
   const out = new MediaStream(emu().canvas.captureStream(30).getVideoTracks());
-  try {
-    const C = emu().Module.AL && emu().Module.AL.currentCtx;
-    if (C && !audioTap) {
-      const dest = C.audioCtx.createMediaStreamDestination();
-      const from = C.gain || Object.values(C.sources)[0].gain;
-      from.connect(dest);
-      audioTap = { dest, from };
-      window.__mimeAudioTap = audioTap;
-    }
-    if (audioTap) audioTap.dest.stream.getAudioTracks().forEach(t => out.addTrack(t));
-  } catch (e) { log("audio capture failed: " + e); }
+  if (!audioTap) setupHostAudio();
+  if (audioTap) audioTap.dest.stream.getAudioTracks().forEach(t => out.addTrack(t));
   return out;
 }
 
@@ -386,18 +494,20 @@ function guestInit() {
     $("game").hidden = true;
     $("remote").hidden = false;
     showOverlay("Connecting to Player 1…");
-    $("me").textContent = "You are Player 2 (bottom / green).";
+    document.body.classList.add("guest");
+    // the guest's button sits on the Player 2 side
+    $("metronome").classList.add("p2");
+    $("metronome2").replaceWith($("metronome"));
+    $("p2-box").hidden = false;
+    $("me").textContent = "Player 1 runs the game.";
+    $("p2-box").appendChild(Object.assign(document.createElement("div"), { className: "small", textContent: "That's you (bottom / green)." }));
     // phones only allow sound started from a tap: unlock an AudioContext now and play the battle audio through it
     const AC = window.AudioContext || window.webkitAudioContext;
     const audioCtx = AC ? new AC() : null;
-    let soundGain = null, soundOn = true;
+    guestCtx = audioCtx;
     if (audioCtx) audioCtx.resume().catch(() => {});
-    $("sound").onclick = () => {
-      if (audioCtx && audioCtx.state !== "running") { audioCtx.resume().catch(() => {}); soundOn = true; }
-      else soundOn = !soundOn;
-      if (soundGain) soundGain.gain.value = soundOn ? 1 : 0;
-      $("sound").textContent = soundOn ? "🔊 Sound: on" : "🔇 Sound: off";
-    };
+    document.addEventListener("pointerdown", () => { if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {}); });
+    setupViews();
     peer = new Peer({ debug: 1 });
     let conn = null;
     peer.on("open", () => {
@@ -418,11 +528,12 @@ function guestInit() {
           v.srcObject = stream;
           v.play().catch(e => log("video play failed: " + e));
         }
-        if (audioCtx && !soundGain && stream.getAudioTracks().length) {
-          soundGain = audioCtx.createGain();
-          audioCtx.createMediaStreamSource(stream).connect(soundGain).connect(audioCtx.destination);
+        if (audioCtx && !guestGain && stream.getAudioTracks().length) {
+          guestGain = audioCtx.createGain();
+          window.__mimeGuestAudio = audioCtx.createMediaStreamSource(stream);   // keep it referenced
+          window.__mimeGuestAudio.connect(guestGain).connect(audioCtx.destination);
           if (audioCtx.state !== "running") audioCtx.resume().catch(() => {});
-          $("sound").hidden = false;
+          setupMixer(false);
           log("guest audio via AudioContext, state=" + audioCtx.state);
         } else if (!audioCtx && stream.getAudioTracks().length) { v.muted = false; }   // very old browsers only
         hideOverlay();
@@ -466,9 +577,40 @@ if (DEV) {
         else if (c === "start") { $("start").click(); }
         else if (c === "join") { $("join").click(); }
         else if (c === "click") { $(a[0]).click(); }
+        else if (c === "speakerlevel") {
+          const an = localGain.context.createAnalyser(); localGain.connect(an); const buf = new Float32Array(an.fftSize); let peak = 0;
+          for (let i = 0; i < 20; i++) { await sleep(100); an.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
+          localGain.disconnect(an); log(`speaker audio peak ${peak.toFixed(4)} gain=${localGain.gain.value}`);
+        }
+        else if (c === "trace") { window.__trace = true; log("trace on"); }
+        else if (c === "profile") { window.__forceProfile = a[0]; log("profile " + a[0]); }
+        else if (c === "tune") { PROFILES.fast[a[0]] = a[1] === "true" ? true : a[1] === "false" ? false : +a[1]; log("tune " + JSON.stringify(PROFILES.fast)); }
+        else if (c === "press") { await press(+a[0], a[1], +(a[2] || 8)); }
+        else if (c === "wait") { await waitFrames(+a[0]); }
+        else if (c === "vol") { $("vol-" + a[0]).value = a[1]; $("vol-" + a[0]).oninput(); log(`vol ${a[0]} ${a[1]}`); }
+        else if (c === "spectrum") {
+          const C = emu().Module.AL.currentCtx; const an = C.audioCtx.createAnalyser(); an.fftSize = 4096; C.gain.connect(an);
+          const fb = new Float32Array(an.frequencyBinCount), tb = new Float32Array(an.fftSize); let flat = 0, rms = 0, n = 0;
+          const lo = Math.round(150 / (C.audioCtx.sampleRate / an.fftSize)), hi = Math.round(8000 / (C.audioCtx.sampleRate / an.fftSize));
+          for (let i = 0; i < 30; i++) { await sleep(100); an.getFloatFrequencyData(fb); an.getFloatTimeDomainData(tb);
+            let r = 0; for (const v of tb) r += v * v; r = Math.sqrt(r / tb.length); rms += r;
+            let lg = 0, ar = 0; for (let k = lo; k < hi; k++) { const pw = Math.pow(10, fb[k] / 10) + 1e-20; lg += Math.log(pw); ar += pw; }
+            const m = hi - lo; if (r > 1e-4) { flat += Math.exp(lg / m) / (ar / m); n++; } }
+          C.gain.disconnect(an);
+          log(`spectrum ${a[0] || ""} rms ${(rms / 30).toFixed(4)} flatness ${n ? (flat / n).toFixed(3) : "-"} (0 = tones/music, 1 = noise/crowd)`);
+        }
+        else if (c === "cheat") { gm().setCheat(+a[0], 1, a[1] + " " + a[2]); log(`cheat ${a.join(" ")}`); }
+        else if (c === "ramword") {   // RDRAM starts 460 bytes into the state; words are stored little-endian
+          const st = new Uint8Array(gm().getState()); const o = 460 + (parseInt(a[0], 16) & 0x7FFFFF);
+          log(`ramword ${a[0]} = ${(((st[o + 3] << 24) | (st[o + 2] << 16) | (st[o + 1] << 8) | st[o]) >>> 0).toString(16).padStart(8, "0")}`);
+        }
+        else if (c === "statefind") {
+          const st = new Uint8Array(gm().getState()); const pat = a[0].match(/../g).map(h => parseInt(h, 16)); const hits = [];
+          for (let i = 0; i < st.length - pat.length && hits.length < 10; i++) { let ok = true; for (let k = 0; k < pat.length; k++) if (st[i + k] !== pat[k]) { ok = false; break; } if (ok) hits.push(i); }
+          log(`statefind ${a[0]} len ${st.length} hits ${hits.join(",")} head ${[...st.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("")}`);
+        }
         else if (c === "key") { document.dispatchEvent(new KeyboardEvent("keydown", { key: a[0], bubbles: true })); }
         else if (c === "audiolevel") {
-          let track = null, label = "";
           if (a[0] === "local") {
             const C = emu().Module.AL.currentCtx; const an = C.audioCtx.createAnalyser(); (C.gain || Object.values(C.sources)[0].gain).connect(an);
             const buf = new Float32Array(an.fftSize); let peak = 0;
@@ -492,4 +634,12 @@ if (DEV) {
   }, 300);
 }
 
-if (joinId) guestInit(); else hostInit();
+const PREVIEW = DEV && new URLSearchParams(location.search).get("preview");
+if (PREVIEW) {                       // dev only: show the play layout without a game (for layout screenshots)
+  $("play").hidden = false; showOverlay("Layout preview");
+  if (PREVIEW.includes("guest")) { document.body.classList.add("guest"); $("metronome").classList.add("p2"); $("metronome2").replaceWith($("metronome")); $("p2-box").hidden = false; }
+  else { $("invite").hidden = false; $("invite-link").value = "https://hobbesosrs.github.io/mime-dittos/#join=abc123"; $("both-row").hidden = false;
+         $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) { $("both").checked = true; $("p2-box").hidden = false; } }
+  $("mixer").open = PREVIEW.includes("mixer"); setupViews(); setStatus($("conn"), "Waiting for Player 2…");
+  if (PREVIEW.includes("theatre")) $("play").classList.add("theatre");
+} else if (joinId) guestInit(); else hostInit();
