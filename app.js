@@ -193,6 +193,19 @@ function buildMacro() {
 const INTRO_AT = 60;
 let introState = null;
 
+// The snapshot also freezes the game's random seed, so the announcer would say the same line every time.
+// After each load, write a fresh seed into libultra guRandom's xseed (0x8007A950, from disassembling guRandom
+// at 0x8005D1B0) with a cheat that is on for 2 frames.
+const SEED_CHEAT = 2;
+async function reseed() {
+  if (DEV && window.__noReseed) return;
+  const r = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+  const h = n => n.toString(16).toUpperCase().padStart(4, "0");
+  const code = `8107A950 ${h(r >>> 16)} 8107A952 ${h(r & 0xFFFF)}`;
+  try { gm().setCheat(SEED_CHEAT, 1, code); await waitFrames(2); gm().setCheat(SEED_CHEAT, 0, code); } catch (e) { log("reseed failed: " + e); }
+}
+function loadBattle() { gm().loadState(battleState); return reseed(); }
+
 let progress = 0, progressMax = 1;
 function setProgress(done, text) {
   if (text) $("overlay-text").textContent = text;
@@ -320,7 +333,7 @@ async function onGameStarted() {
     gm().toggleFastForward(0);
     log(`shipped snapshot ok=${m.ok} d1=${m.d1} d2=${m.d2} in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     if (DEV) await devShot("shipped-check");
-    if (m.ok) { battleState = shipped; gm().loadState(battleState); return ready(); }
+    if (m.ok) { battleState = shipped; await loadBattle(); return ready(); }
     gm().restart(); await waitFrames(30);
   }
   showOverlay("Setting up the battle…", "About 25 seconds.");
@@ -340,7 +353,7 @@ async function onGameStarted() {
   if (!ok) { showOverlay("Couldn't reach the battle 😢", "Reload the page to try again. If it keeps failing, your ROM may be a different version."); return; }
   battleState = introState;
   log("snapshot saved, bytes " + battleState.length);
-  gm().loadState(battleState);                            // play the intro (Poké Balls) for the first battle too
+  await loadBattle();                                     // play the intro (Poké Balls) for the first battle too
   ready();
 }
 
@@ -480,7 +493,7 @@ async function metronome(player, fromHere) {
 }
 async function rematch(who) {
   if (!battleState) return;
-  gm().loadState(battleState);
+  loadBattle();
   lastPress[1] = lastPress[2] = 0;
   log("rematch by " + who);
   setStatus($("conn"), `Rematch! (${who})`, "ok");
@@ -629,6 +642,18 @@ if (DEV) {
           localGain.disconnect(an); log(`speaker audio peak ${peak.toFixed(4)} gain=${localGain.gain.value}`);
         }
         else if (c === "exportstate") { const b = await packState(battleState); await fetch("/blob?n=battle.bin", { method: "POST", body: b }); log(`exported battle.bin ${b.length} bytes (raw ${battleState.length})`); }
+        else if (c === "noreseed") { window.__noReseed = a[0] !== "off"; log("noreseed " + window.__noReseed); }
+        else if (c === "envelopef") {     // rematch, then loudness every 6 emulated frames (frame-locked) + the seed
+          const C = emu().Module.AL.currentCtx; const an = C.audioCtx.createAnalyser(); an.fftSize = 512; C.gain.connect(an); const buf = new Float32Array(an.fftSize); const env = [];
+          await loadBattle(); const f0 = frame();
+          for (let i = 0; i < (+a[0] || 600) / 6; i++) { await waitFrames(6); an.getFloatTimeDomainData(buf); let r = 0; for (const v of buf) r += v * v; env.push(Math.round(1000 * Math.sqrt(r / buf.length))); }
+          C.gain.disconnect(an); log("envelope " + (a[1] || "") + " " + env.join(","));
+        }
+        else if (c === "envelope") {      // loudness every 100 ms for N seconds (to tell announcer lines apart)
+          const C = emu().Module.AL.currentCtx; const an = C.audioCtx.createAnalyser(); C.gain.connect(an); const buf = new Float32Array(an.fftSize); const env = [];
+          for (let i = 0; i < (+a[0] || 8) * 10; i++) { await sleep(100); an.getFloatTimeDomainData(buf); let r = 0; for (const v of buf) r += v * v; env.push(Math.round(1000 * Math.sqrt(r / buf.length))); }
+          C.gain.disconnect(an); log("envelope " + (a[1] || "") + " " + env.join(","));
+        }
         else if (c === "noshipped") { window.__noShipped = true; log("noshipped"); }
         else if (c === "bootwait") { window.__bootWait = +a[0]; log("bootwait " + a[0]); }
         else if (c === "introtrace") { window.__introTrace = true; log("introtrace on"); }
