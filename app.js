@@ -108,6 +108,41 @@ async function sha256(u8) {
   return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// ---------- shipped snapshot (battle.bin) ----------
+// A snapshot is a copy of the game's memory, so the repo only holds it ENCRYPTED with a key computed from the ROM
+// itself (not from its public SHA-256): without the ROM the file is noise; with it, the battle loads in seconds.
+const STATE_FILE = "battle.bin";
+const STATE_MAGIC = [0x4D, 0x44, 0x53, 0x31];            // "MDS1"
+async function stateKey(rom) {
+  const salt = new TextEncoder().encode("mime-dittos battle state key v1|");
+  const buf = new Uint8Array(salt.length + rom.length); buf.set(salt); buf.set(rom, salt.length);
+  return crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", buf), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function gzip(u8, decompress) {
+  const s = new Blob([u8]).stream().pipeThrough(decompress ? new DecompressionStream("gzip") : new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+async function packState(state) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await stateKey(romBytes), await gzip(state)));
+  const out = new Uint8Array(4 + 12 + ct.length); out.set(STATE_MAGIC); out.set(iv, 4); out.set(ct, 16);
+  return out;
+}
+async function unpackState(buf) {
+  if (STATE_MAGIC.some((b, i) => buf[i] !== b)) throw new Error("not a Mime Dittos snapshot");
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(4, 16) }, await stateKey(romBytes), buf.slice(16));  // fails on a different ROM
+  return gzip(new Uint8Array(plain), true);
+}
+let shippedState = null;                                 // promise, started while the emulator downloads
+function fetchShippedState() {
+  shippedState = (async () => {
+    if (DEV && window.__noShipped) return null;
+    const r = await fetch(STATE_FILE, { cache: "no-cache" });
+    if (!r.ok) return null;
+    return unpackState(new Uint8Array(await r.arrayBuffer()));
+  })().catch(e => { log("shipped snapshot unusable: " + e); return null; });
+}
+
 // ---------- snapshot cache (IndexedDB) ----------
 function db() {
   return new Promise((res, rej) => {
@@ -153,6 +188,10 @@ function buildMacro() {
     ["press", 1, "A", 8], ["press", 2, "A", 8],                                              // Yes
   ];
 }
+
+// Rematch / start point: about 1 s after the order screen is confirmed, just before the Poké Balls are thrown.
+const INTRO_AT = 60;
+let introState = null;
 
 let progress = 0, progressMax = 1;
 function setProgress(done, text) {
@@ -213,6 +252,9 @@ async function runSetup(fast, profile) {
       setProgress(10 + i);
     }
     log(`setup(${profile}): macro done at frame ${frame() - f0}`);
+    await waitFrames(INTRO_AT);                                  // the order screen has faded; Poké Balls are about to fly
+    introState = new Uint8Array(gm().getState());
+    if (DEV && window.__introTrace) { gm().toggleFastForward(0); for (let k = 0; k < 40; k++) { await devShot(`i${String(k * 30).padStart(4, "0")}`); await waitFrames(30); } }
     const m = await waitForMimes(2400);
     log(`setup(${profile}): mimes ok=${m.ok} d1=${m.d1} d2=${m.d2} at frame ${frame() - f0}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     return m.ok;
@@ -258,6 +300,7 @@ function startHost() {
   window.EJS_Buttons = { rightClick: false };
   window.EJS_disableDatabases = true;
   window.EJS_onGameStart = () => onGameStarted().catch(e => { log("ERROR", e && e.stack || e); showOverlay("Something went wrong 😢", String(e)); });
+  fetchShippedState();
   const s = document.createElement("script"); s.src = CDN + "loader.js"; document.body.appendChild(s);
 }
 
@@ -266,17 +309,18 @@ async function onGameStarted() {
   try { gm().setKeyboardEnabled(false); } catch (e) {}
   emu().setVolume(0);
   log("game started");
-  const cached = USE_CACHE ? await cacheGet(romKey) : null;
-  if (cached) {
-    showOverlay("Loading the battle…");
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      await waitFrames(attempt === 1 ? 300 : 120);     // let the core finish booting first
-      gm().loadState(cached);
-      const m = await waitForMimes(600);
-      log(`cached snapshot attempt ${attempt} ok=${m.ok} d1=${m.d1} d2=${m.d2} len=${cached.length} type=${Object.prototype.toString.call(cached)} paused=${emu().paused}`);
-      if (DEV) await devShot("cached-" + attempt);
-      if (m.ok) { battleState = cached; return ready(); }
-    }
+  const shipped = await shippedState;
+  if (shipped) {
+    showOverlay("Loading the battle…", "A few seconds.");
+    const t0 = performance.now();
+    await waitFrames(window.__bootWait || 120);           // let the core finish booting first
+    gm().setFastForwardRatio(0); gm().toggleFastForward(1);
+    gm().loadState(shipped);
+    const m = await waitForMimes(1800);                    // silent fast-forward check that it really reaches the battle
+    gm().toggleFastForward(0);
+    log(`shipped snapshot ok=${m.ok} d1=${m.d1} d2=${m.d2} in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    if (DEV) await devShot("shipped-check");
+    if (m.ok) { battleState = shipped; gm().loadState(battleState); return ready(); }
     gm().restart(); await waitFrames(30);
   }
   showOverlay("Setting up the battle…", "About 25 seconds.");
@@ -294,10 +338,9 @@ async function onGameStarted() {
     ok = await runSetup(false, "safe");
   }
   if (!ok) { showOverlay("Couldn't reach the battle 😢", "Reload the page to try again. If it keeps failing, your ROM may be a different version."); return; }
-  await waitFrames(30);
-  battleState = new Uint8Array(gm().getState());
-  if (USE_CACHE) await cachePut(romKey, battleState);
+  battleState = introState;
   log("snapshot saved, bytes " + battleState.length);
+  gm().loadState(battleState);                            // play the intro (Poké Balls) for the first battle too
   ready();
 }
 
@@ -308,8 +351,7 @@ function ready() {
   $("metronome").disabled = false;
   $("rematch").disabled = false;
   $("me").textContent = "You are Player 1 (top / blue).";
-  $("metronome").onclick = () => metronome(1, true);
-  $("metronome2").onclick = () => metronome(2, true);
+  $("metronome").onclick = hostMetronome;
   $("rematch").onclick = () => rematch("Player 1");
   setupBothPlayers();
   setupMixer(true);
@@ -395,7 +437,7 @@ function setupViews() {
 }
 function updateKeys() {
   const both = $("both") && $("both").checked && !joinId;
-  $("keys").innerHTML = "Keys: " + (both ? "<b>1</b> P1 Metronome · <b>2</b> P2 Metronome · <b>R</b> Rematch · " : "") + "<b>T</b> theatre · <b>F</b> full screen";
+  $("keys").innerHTML = "Keys: " + (both ? "<b>Space</b> or <b>1</b> Metronome ×2 · <b>R</b> Rematch · " : "") + "<b>T</b> theatre · <b>F</b> full screen";
 }
 
 // "Control both players": the host gets a P2 button + keyboard shortcuts (handy when streaming the tab)
@@ -404,9 +446,8 @@ function setupBothPlayers() {
   $("both-row").hidden = false;
   both.checked = localStorage.getItem("mimeDittosBoth") === "1";
   const apply = () => {
-    $("p2-box").hidden = !both.checked;
-    $("metronome2").disabled = false;
-    $("me").textContent = both.checked ? "You control both players." : "You are Player 1 (top / blue).";
+    $("metronome").textContent = both.checked ? "METRONOME ×2" : "METRONOME";
+    $("me").textContent = both.checked ? "One press = Metronome for both Mr. Mimes." : "You are Player 1 (top / blue).";
     localStorage.setItem("mimeDittosBoth", both.checked ? "1" : "0");
     updateKeys();
   };
@@ -414,10 +455,15 @@ function setupBothPlayers() {
   apply();
   document.addEventListener("keydown", e => {
     if (!both.checked || e.repeat || e.ctrlKey || e.altKey || e.metaKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox" && e.target.type !== "range") return;
-    if (e.key === "1") { metronome(1, true); e.preventDefault(); }
-    else if (e.key === "2") { metronome(2, true); e.preventDefault(); }
+    if (e.key === "1" || e.key === " ") { hostMetronome(); e.preventDefault(); }
     else if (e.key === "r" || e.key === "R") { rematch("Player 1"); e.preventDefault(); }
   });
+}
+
+// host button: Player 1 only, or both Mr. Mimes in "Control both players" mode
+function hostMetronome() {
+  metronome(1, true);
+  if ($("both").checked) metronome(2, false);
 }
 
 const lastPress = { 1: 0, 2: 0 };
@@ -425,7 +471,7 @@ async function metronome(player, fromHere) {
   const now = performance.now();
   if (now - lastPress[player] < 2500) return;          // ignore double taps
   lastPress[player] = now;
-  if (fromHere) { const b = $(player === 1 ? "metronome" : "metronome2"); b.disabled = true; setTimeout(() => { b.disabled = false; }, 2500); }
+  if (fromHere) { const b = $("metronome"); b.disabled = true; setTimeout(() => { b.disabled = false; }, 2500); }
   log(`metronome P${player}`);
   await press(player, "A", 10);                          // BATTLE
   await waitFrames(30);
@@ -582,6 +628,10 @@ if (DEV) {
           for (let i = 0; i < 20; i++) { await sleep(100); an.getFloatTimeDomainData(buf); for (const v of buf) peak = Math.max(peak, Math.abs(v)); }
           localGain.disconnect(an); log(`speaker audio peak ${peak.toFixed(4)} gain=${localGain.gain.value}`);
         }
+        else if (c === "exportstate") { const b = await packState(battleState); await fetch("/blob?n=battle.bin", { method: "POST", body: b }); log(`exported battle.bin ${b.length} bytes (raw ${battleState.length})`); }
+        else if (c === "noshipped") { window.__noShipped = true; log("noshipped"); }
+        else if (c === "bootwait") { window.__bootWait = +a[0]; log("bootwait " + a[0]); }
+        else if (c === "introtrace") { window.__introTrace = true; log("introtrace on"); }
         else if (c === "trace") { window.__trace = true; log("trace on"); }
         else if (c === "profile") { window.__forceProfile = a[0]; log("profile " + a[0]); }
         else if (c === "tune") { PROFILES.fast[a[0]] = a[1] === "true" ? true : a[1] === "false" ? false : +a[1]; log("tune " + JSON.stringify(PROFILES.fast)); }
@@ -639,7 +689,7 @@ if (PREVIEW) {                       // dev only: show the play layout without a
   $("play").hidden = false; showOverlay("Layout preview");
   if (PREVIEW.includes("guest")) { document.body.classList.add("guest"); $("metronome").classList.add("p2"); $("metronome2").replaceWith($("metronome")); $("p2-box").hidden = false; }
   else { $("invite").hidden = false; $("invite-link").value = "https://hobbesosrs.github.io/mime-dittos/#join=abc123"; $("both-row").hidden = false;
-         $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) { $("both").checked = true; $("p2-box").hidden = false; } }
+         $("ingame-vol").hidden = false; if (PREVIEW.includes("both")) { $("both").checked = true; $("metronome").textContent = "METRONOME ×2"; } }
   $("mixer").open = PREVIEW.includes("mixer"); setupViews(); setStatus($("conn"), "Waiting for Player 2…");
   if (PREVIEW.includes("theatre")) $("play").classList.add("theatre");
 } else if (joinId) guestInit(); else hostInit();
