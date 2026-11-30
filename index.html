@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mime Dittos</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Mime Dittos</h1>
+  <p class="tag">Mr. Mime vs. Mr. Mime. Metronome only. Real Pokémon Stadium.</p>
+</header>
+
+<!-- host: pick ROM, start -->
+<section id="host-setup" hidden>
+  <ol>
+    <li>
+      <label for="rom">Choose your <b>Pokémon Stadium (USA)</b> ROM file (.z64, .n64 or .v64).
+        It stays on your device and is never uploaded.</label>
+      <input type="file" id="rom" accept=".z64,.n64,.v64,.bin,.rom">
+      <div id="rom-status" class="status"></div>
+    </li>
+    <li>
+      <button id="start" class="big" disabled>Start the battle</button>
+    </li>
+  </ol>
+  <p class="small">Works best on a desktop or laptop browser. The game runs in this tab, so keep it open and visible.</p>
+</section>
+
+<!-- guest: join -->
+<section id="guest-setup" hidden>
+  <p>You've been invited to a Mr. Mime Metronome battle. You're <b>Player 2</b>.</p>
+  <button id="join" class="big">Join the battle</button>
+</section>
+
+<section id="play" hidden>
+  <div id="stage">
+    <div id="game"></div>
+    <video id="remote" playsinline autoplay hidden></video>
+    <div id="overlay">
+      <div id="overlay-text">Setting up the battle…</div>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <div id="overlay-sub" class="small"></div>
+    </div>
+  </div>
+  <div id="panel">
+    <div id="invite" hidden>
+      <div>Send this link to Player 2:</div>
+      <div class="row"><input id="invite-link" readonly><button id="copy">Copy</button></div>
+    </div>
+    <div id="conn" class="status"></div>
+    <button id="metronome" class="metronome" disabled>METRONOME</button>
+    <div id="me" class="small"></div>
+    <button id="rematch" disabled>Rematch</button>
+  </div>
+</section>
+
+<footer class="small">
+  Fan project. Pokémon Stadium © Nintendo / Creatures / GAME FREAK / HAL Laboratory. No game files are included or shared:
+  the host uses their own copy, and Player 2 only receives a live video stream.
+  Emulation by <a href="https://emulatorjs.org" target="_blank" rel="noopener">EmulatorJS</a>.
+</footer>
+
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
